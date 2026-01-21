@@ -5,6 +5,7 @@ mutable struct MathOptNLSModel{E <: MOI.AbstractNLPEvaluator, R <: MOI.AbstractN
   meta::NLPModelMeta{Float64, Vector{Float64}}
   nls_meta::NLSMeta{Float64, Vector{Float64}}
   eval::E
+  jump_variables::Dict{String, Int}
   Feval::R
   residual_order::Vector{Int}
   residual_scale::Float64
@@ -112,6 +113,7 @@ function _nls_model(
     nlp.meta,
     meta,
     nlp.eval,
+    nlp.jump_variables,
     evaluator,
     order,
     scale,

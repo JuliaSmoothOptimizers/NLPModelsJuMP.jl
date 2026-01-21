@@ -4,6 +4,7 @@ mutable struct MathOptNLPModel{E <: MOI.AbstractNLPEvaluator} <:
                AbstractNLPModel{Float64, Vector{Float64}}
   meta::NLPModelMeta{Float64, Vector{Float64}}
   eval::E
+  jump_variables::Dict{String, Int}
   lincon::LinearConstraints
   nlcon::NonLinearStructure
   λ::Vector{Float64}
@@ -112,6 +113,7 @@ function nlp_model(
   return MathOptNLPModel(
     meta,
     evaluator,
+    _variable_names(moimodel, index_map),
     lincon,
     nlcon,
     zeros(nlcon.nnln),
@@ -133,4 +135,14 @@ function _start(model, index_map, nvar)
     end
   end
   return x0
+end
+
+function _variable_names(model, index_map)
+  names = Dict{String, Int}()
+  if MOI.VariableName() in MOI.get(model, MOI.ListOfVariableAttributesSet())
+    for x in MOI.get(model, MOI.ListOfVariableIndices())
+      names[MOI.get(model, MOI.VariableName(), x)] = index_map[x].value
+    end
+  end
+  return names
 end
