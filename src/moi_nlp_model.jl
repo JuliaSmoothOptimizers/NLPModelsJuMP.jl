@@ -5,6 +5,7 @@ mutable struct MathOptNLPModel{E <: MOI.AbstractNLPEvaluator} <:
   meta::NLPModelMeta{Float64, Vector{Float64}}
   eval::E
   jump_variables::Dict{String, Int}
+  jump_constraints::Dict{String, Int}
   lincon::LinearConstraints
   nlcon::NonLinearStructure
   λ::Vector{Float64}
@@ -114,6 +115,7 @@ function nlp_model(
     meta,
     evaluator,
     _variable_names(moimodel, index_map),
+    _constraint_names(moimodel, dest, index_map),
     lincon,
     nlcon,
     zeros(nlcon.nnln),
@@ -142,6 +144,28 @@ function _variable_names(model, index_map)
   if MOI.VariableName() in MOI.get(model, MOI.ListOfVariableAttributesSet())
     for x in MOI.get(model, MOI.ListOfVariableIndices())
       names[MOI.get(model, MOI.VariableName(), x)] = index_map[x].value
+    end
+  end
+  return names
+end
+
+# Only expose a mapping when every constraint row has a scalar constraint name.
+function _constraint_names(model, dest, index_map)
+  names = Dict{String, Int}()
+  for (F, S) in MOI.get(model, MOI.ListOfConstraintTypesPresent())
+    if F == VI
+      continue
+    end
+    if F <: MOI.AbstractVectorFunction ||
+       !(MOI.ConstraintName() in MOI.get(model, MOI.ListOfConstraintAttributesSet{F, S}()))
+      return empty!(names)
+    end
+    for ci in MOI.get(model, MOI.ListOfConstraintIndices{F, S}())
+      name = MOI.get(model, MOI.ConstraintName(), ci)
+      if isempty(name)
+        return empty!(names)
+      end
+      names[name] = MOI.Utilities.rows(dest, index_map[ci])
     end
   end
   return names
