@@ -38,10 +38,10 @@ function nlp_model(
   name::String = "Generic",
   backend = MOI.Nonlinear.SparseReverseMode(),
 )
-  index_map, nvar, lvar, uvar, x0 = parser_variables(moimodel)
+  index_map, nvar, x0 = parser_variables(moimodel)
   nlin, lincon, lin_lcon, lin_ucon = parser_MOI(moimodel, index_map)
 
-  nlp_data = _nlp_block(moimodel, backend, index_map)
+  nlp_data, lvar, uvar = _nlp_block(moimodel, backend, index_map)
   nlcon = parser_NL(nlp_data, hessian = hessian)
   counters = Counters()
   λ = zeros(Float64, nlcon.nnln)  # Lagrange multipliers for hess_coord! and hprod! without y

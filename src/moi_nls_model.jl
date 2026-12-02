@@ -25,7 +25,7 @@ Vector nonlinear oracles can be used with affine residuals and modern constraint
 """
 function MathOptNLSModel(cmodel::JuMP.Model, F; hessian::Bool = true, name::String = "Generic")
   moimodel = backend(cmodel)
-  index_map, nvar, lvar, uvar, x0 = parser_variables(moimodel)
+  index_map, nvar, x0 = parser_variables(moimodel)
 
   lls, linequ, nlinequ = parser_linear_expression(cmodel, nvar, index_map, F)
   Feval, nlequ, nnlnequ = parser_nonlinear_expression(cmodel, nvar, F, hessian = hessian)
@@ -34,7 +34,7 @@ function MathOptNLSModel(cmodel::JuMP.Model, F; hessian::Bool = true, name::Stri
   moimodel = backend(cmodel)
   nlin, lincon, lin_lcon, lin_ucon = parser_MOI(moimodel, index_map)
 
-  nlp_data = _nlp_block(moimodel, MOI.Nonlinear.SparseReverseMode(), index_map)
+  nlp_data, lvar, uvar = _nlp_block(moimodel, MOI.Nonlinear.SparseReverseMode(), index_map)
   nlcon = parser_NL(nlp_data, hessian = hessian)
   nls_counters = NLSCounters()
   λ = zeros(nlcon.nnln)  # Lagrange multipliers for hess_coord! and hprod! without y
