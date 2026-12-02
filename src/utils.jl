@@ -305,10 +305,20 @@ function parser_MOI(moimodel, index_map)
   return nlin, lincon, lin_lcon, lin_ucon
 end
 
+# Linear rows and objectives are parsed separately and quadratic rows are added
+# by `_add_quadratic_constraint`.
+_copy_to_backend(::Any) = true
+_copy_to_backend(::MOI.AbstractVariableAttribute) = false
+_copy_to_backend(::MOI.AbstractConstraintAttribute) = false
+function _copy_to_backend(attr::MOI.AbstractModelAttribute)
+  return attr isa Union{MOI.UserDefinedFunction, MOI.ObjectiveSense, MOI.ObjectiveFunction{SNF}}
+end
+function _copy_to_backend((F, S)::Tuple{Type, Type})
+  return F == VI || F == SNF || (F, S) == (MOI.VectorOfVariables, ORACLE)
+end
+
 function _nlp_block(src, backend, index_map)
   types = MOI.get(src, MOI.ListOfConstraintTypesPresent())
-  operators =
-    filter(attr -> attr isa MOI.UserDefinedFunction, MOI.get(src, MOI.ListOfModelAttributesSet()))
   has_objective = MOI.get(src, MOI.ObjectiveFunctionType()) <: SNF
   legacy = MOI.get(src, MOI.NLPBlock())
   has_oracles = (MOI.VectorOfVariables, ORACLE) in types
@@ -317,7 +327,9 @@ function _nlp_block(src, backend, index_map)
     if has_oracles
       error("VectorNonlinearOracle constraints cannot be combined with a legacy NLPBlock.")
     end
-    if has_objective || !isempty(operators) || any(t -> first(t) == SNF, types)
+    has_operators =
+      any(attr -> attr isa MOI.UserDefinedFunction, MOI.get(src, MOI.ListOfModelAttributesSet()))
+    if has_objective || has_operators || any(t -> first(t) == SNF, types)
       error(
         "Cannot optimize a model which contains the features from " *
         "both the legacy (macros beginning with `@NL`) and new " *
@@ -327,55 +339,39 @@ function _nlp_block(src, backend, index_map)
     end
     # The legacy NLPBlock path requires the built-in outer quadratic layer.
     @assert dest isa MOI.Nonlinear.ModelWithQuad
-    if !any(t -> first(t) <: QF, types)
-      return legacy
-    end
   elseif has_oracles && !MOI.supports_constraint(dest, MOI.VectorOfVariables, ORACLE)
     dest = MOI.Nonlinear.ModelWithOracles(dest)
   end
-  src_vars = MOI.get(src, MOI.ListOfVariableIndices())
-  vars = MOI.add_variables(dest, length(src_vars))
-  variable_map = Dict(zip(src_vars, vars))
-  for attr in operators
-    MOI.set(dest, attr, MOI.get(src, attr))
+  dest_map = MOI.copy_to(dest, MOI.Utilities.ModelFilter(_copy_to_backend, src))
+  # NLPModelMeta stores the sense. Its evaluator must return the original objective.
+  if MOI.get(dest, MOI.ObjectiveSense()) == MOI.MAX_SENSE
+    MOI.set(dest, MOI.ObjectiveSense(), MOI.MIN_SENSE)
   end
-  # Insert the quadratic rows first, including for backends that keep insertion order.
   for (F, S) in types
-    if F <: QF
-      for ci in MOI.get(src, MOI.ListOfConstraintIndices{F, S}())
-        f = MOI.Utilities.map_indices(variable_map, MOI.get(src, MOI.ConstraintFunction(), ci))
+    for ci in MOI.get(src, MOI.ListOfConstraintIndices{F, S}())
+      if F <: QF
+        f = MOI.Utilities.map_indices(dest_map, MOI.get(src, MOI.ConstraintFunction(), ci))
         _add_quadratic_constraint(dest, f, MOI.get(src, MOI.ConstraintSet(), ci))
+      elseif F == SNF || (F, S) == (MOI.VectorOfVariables, ORACLE)
+        index_map[ci] = dest_map[ci]
       end
     end
   end
-  if !isnothing(legacy)
+  vars = [dest_map[x] for x in MOI.get(src, MOI.ListOfVariableIndices())]
+  bounds = MOI.Utilities.variable_bounds(dest)
+  columns = [x.value for x in vars]
+  lvar, uvar = bounds.lower[columns], bounds.upper[columns]
+  if isnothing(legacy)
+    evaluator = MOI.Nonlinear.Evaluator(dest, backend, vars)
+    block = MOI.NLPBlockData(_constraint_bounds(dest, nothing), evaluator, has_objective)
+  else
     if legacy.has_objective
       dest.objective_sink = MOI.Nonlinear._INNER
     end
     evaluator = _legacy_evaluator(dest, legacy, backend)
-    return MOI.NLPBlockData(_constraint_bounds(dest, legacy), evaluator, legacy.has_objective)
+    block = MOI.NLPBlockData(_constraint_bounds(dest, legacy), evaluator, legacy.has_objective)
   end
-  for (F, S) in types
-    if F == SNF || (F, S) == (MOI.VectorOfVariables, ORACLE)
-      for ci in MOI.get(src, MOI.ListOfConstraintIndices{F, S}())
-        f = MOI.get(src, MOI.ConstraintFunction(), ci)
-        index_map[ci] = MOI.add_constraint(
-          dest,
-          MOI.Utilities.map_indices(variable_map, f),
-          MOI.get(src, MOI.ConstraintSet(), ci),
-        )
-      end
-    end
-  end
-  if has_objective
-    attr = MOI.ObjectiveFunction{SNF}()
-    MOI.set(dest, attr, MOI.Utilities.map_indices(variable_map, MOI.get(src, attr)))
-    # NLPModelMeta stores the sense. Its evaluator must return the original objective.
-    sense = MOI.get(src, MOI.ObjectiveSense())
-    MOI.set(dest, MOI.ObjectiveSense(), sense == MOI.MAX_SENSE ? MOI.MIN_SENSE : sense)
-  end
-  evaluator = MOI.Nonlinear.Evaluator(dest, backend, vars)
-  return MOI.NLPBlockData(_constraint_bounds(dest, nothing), evaluator, has_objective)
+  return block, lvar, uvar
 end
 
 """
@@ -434,11 +430,8 @@ end
 Parse variables informations of a `MOI.ModelLike`.
 """
 function parser_variables(model::MOI.ModelLike)
-  # Number of variables and bounds constraints
   vars = MOI.get(model, MOI.ListOfVariableIndices())
   nvar = length(vars)
-  lvar = zeros(nvar)
-  uvar = zeros(nvar)
   # Initial solution
   x0 = zeros(nvar)
   has_start = MOI.VariablePrimalStart() in MOI.get(model, MOI.ListOfVariableAttributesSet())
@@ -449,7 +442,6 @@ function parser_variables(model::MOI.ModelLike)
   end
 
   for (i, vi) in enumerate(vars)
-    lvar[i], uvar[i] = MOI.Utilities.get_bounds(model, Float64, vi)
     if has_start
       val = MOI.get(model, MOI.VariablePrimalStart(), vi)
       if val !== nothing
@@ -458,7 +450,7 @@ function parser_variables(model::MOI.ModelLike)
     end
   end
 
-  return index_map, nvar, lvar, uvar, x0
+  return index_map, nvar, x0
 end
 
 """
