@@ -4,7 +4,7 @@ import SolverCore
     Optimizer()
 
 Set `MOI.AutomaticDifferentiationBackend()` to select the backend that the next
-`MOI.copy_to` will use for nonlinear objectives and constraints.
+`MOI.copy_to` will use for the objective and nonlinear constraints.
 """
 mutable struct Optimizer <: MOI.AbstractOptimizer
   options::Dict{String, Any}
@@ -13,14 +13,17 @@ mutable struct Optimizer <: MOI.AbstractOptimizer
   nlp::Union{Nothing, MathOptNLPModel}
   stats::Union{Nothing, SolverCore.GenericExecutionStats}
   ad_backend::MOI.Nonlinear.AbstractAutomaticDifferentiation
+  model::MOI.ModelLike
   function Optimizer()
+    backend = MOI.Nonlinear.SparseReverseMode()
     return new(
       Dict{String, Any}(),
       false,
       nothing,
       nothing,
       nothing,
-      MOI.Nonlinear.SparseReverseMode(),
+      backend,
+      MOI.Nonlinear.model(backend),
     )
   end
 end
@@ -32,6 +35,7 @@ function MOI.set(
   ::MOI.AutomaticDifferentiationBackend,
   backend::MOI.Nonlinear.AbstractAutomaticDifferentiation,
 )
+  optimizer.model = MOI.Nonlinear.model(backend)
   optimizer.ad_backend = backend
   return
 end
@@ -41,7 +45,16 @@ MOI.get(::Optimizer, ::MOI.SolverName) = "NLPModels"
 
 MOI.is_empty(optimizer::Optimizer) = isnothing(optimizer.solver) && isnothing(optimizer.nlp)
 
+# A populated model may still be in use by the evaluator from the previous copy.
+function _empty_backend_model(opt::Optimizer)
+  if MOI.is_empty(opt.model)
+    return opt.model
+  end
+  return MOI.Nonlinear.model(opt.ad_backend)
+end
+
 function MOI.empty!(optimizer::Optimizer)
+  optimizer.model = _empty_backend_model(optimizer)
   optimizer.solver = nothing
   optimizer.nlp = nothing
   optimizer.stats = nothing
@@ -77,15 +90,8 @@ MOI.get(optimizer::Optimizer, ::MOI.Silent) = optimizer.silent
 ### MOI.AbstractModelAttribute
 ###
 
-function MOI.supports(
-  ::Optimizer,
-  ::Union{
-    MOI.ObjectiveSense,
-    MOI.ObjectiveFunction{<:Union{VI, SAF, SQF, SNF}},
-    MOI.UserDefinedFunction,
-  },
-)
-  return true
+function MOI.supports(opt::Optimizer, attr::MOI.AbstractModelAttribute)
+  return MOI.supports(opt.model, attr)
 end
 
 ###
@@ -100,17 +106,22 @@ end
 ### `supports_constraint`
 ###
 
-MOI.supports_constraint(::Optimizer, ::Type{VI}, ::Type{<:ALS}) = true
-MOI.supports_constraint(::Optimizer, ::Type{SAF}, ::Type{<:ALS}) = true
-MOI.supports_constraint(::Optimizer, ::Type{VAF}, ::Type{<:VLS}) = true
-MOI.supports_constraint(::Optimizer, ::Type{SQF}, ::Type{<:ALS}) = true
-MOI.supports_constraint(::Optimizer, ::Type{VQF}, ::Type{<:VLS}) = true
-MOI.supports_constraint(::Optimizer, ::Type{SNF}, ::Type{<:ALS}) = true
-MOI.supports_constraint(
-  ::Optimizer,
-  ::Type{MOI.VectorOfVariables},
-  ::Type{MOI.VectorNonlinearOracle{Float64}},
-) = true
+function MOI.supports_constraint(
+  opt::Optimizer,
+  F::Type{<:MOI.AbstractFunction},
+  S::Type{<:MOI.AbstractSet},
+)
+  # _linear_constraints builds these rows directly for the NLPModels linear constraint API.
+  if _linear_rows(F, S)
+    return true
+  end
+  if _quadratic_rows(F, S)
+    scalar_set = F == VQF ? MOI.Utilities.scalar_set_type(S, Float64) : S
+    return MOI.supports_constraint(opt.model, SQF, scalar_set) ||
+           MOI.supports_constraint(opt.model, SNF, scalar_set)
+  end
+  return MOI.supports_constraint(opt.model, F, S)
+end
 
 function MOI.copy_to(dest::Optimizer, src::MOI.ModelLike)
   if !haskey(dest.options, "solver")
@@ -118,8 +129,10 @@ function MOI.copy_to(dest::Optimizer, src::MOI.ModelLike)
       "No solver specified, use for instance `using Percival; JuMP.set_attribute(model, \"solver\", PercivalSolver)`",
     )
   end
-  nlp, index_map = nlp_model(src; backend = dest.ad_backend)
+  model = _empty_backend_model(dest)
+  nlp, index_map = nlp_model(src; backend = dest.ad_backend, dest = model)
   dest.solver = dest.options["solver"](nlp)
+  dest.model = model
   dest.nlp = nlp
   dest.stats = nothing
   return index_map

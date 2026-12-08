@@ -7,14 +7,17 @@ import NLPModels
 import NLPModelsJuMP
 import Percival
 
-struct CustomAD <: MOI.Nonlinear.AbstractAutomaticDifferentiation
+mutable struct CustomAD <: MOI.Nonlinear.AbstractAutomaticDifferentiation
   models::Vector{MOI.Nonlinear.Model}
+  model_calls::Int
 end
 
-CustomAD() = CustomAD(MOI.Nonlinear.Model[])
+CustomAD() = CustomAD(MOI.Nonlinear.Model[], 0)
 
-MOI.Nonlinear.model(::CustomAD) =
-  MOI.Nonlinear.ModelWithOracles(MOI.Nonlinear.ModelWithQuad(MOI.Nonlinear.Model()))
+function MOI.Nonlinear.model(backend::CustomAD)
+  backend.model_calls += 1
+  return MOI.Nonlinear.ModelWithOracles(MOI.Nonlinear.ModelWithQuad(MOI.Nonlinear.Model()))
+end
 
 function MOI.Nonlinear.Evaluator(
   model::MOI.Nonlinear.Model,
@@ -50,8 +53,16 @@ end
   MOI.set(opt, attr, backend)
   @test MOI.get(opt, attr) === backend
   @test opt.nlp.eval === default_evaluator
+  for _ = 1:2
+    @test MOI.supports(opt, MOI.ObjectiveFunction{MOI.ScalarNonlinearFunction}())
+    @test !MOI.supports(opt, MOI.NLPBlock())
+    @test MOI.supports_constraint(opt, MOI.ScalarNonlinearFunction, MOI.LessThan{Float64})
+    @test MOI.supports_constraint(opt, MOI.VectorAffineFunction{Float64}, MOI.Nonnegatives)
+  end
+  @test backend.model_calls == 1
   index_map = MOI.copy_to(opt, JuMP.backend(src))
   @test !MOI.is_empty(opt)
+  @test backend.model_calls == 1
   @test typeof(opt.nlp.eval) != typeof(default_evaluator)
   @test length(backend.models) == 1
   @test NLPModels.obj(opt.nlp, [1.0]) ≈ 1.0
@@ -62,6 +73,12 @@ end
   variable = index_map[JuMP.index(x)]
   @test MOI.get(opt, MOI.VariablePrimal(), variable) ≈ 2.0 atol = 1e-4
 
+  first_nlp = opt.nlp
+  JuMP.@objective(src, Min, 3x)
+  MOI.copy_to(opt, JuMP.backend(src))
+  @test backend.model_calls == 2
+  @test NLPModels.obj(opt.nlp, [1.0]) == 3.0
+  @test NLPModels.obj(first_nlp, [1.0]) == 1.0
   MOI.empty!(opt)
   @test MOI.is_empty(opt)
   @test MOI.get(opt, attr) === backend
