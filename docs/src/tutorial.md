@@ -19,10 +19,6 @@ and can be accessed through the NLPModels API.
 An advantage of `MathOptNLPModel` over simpler models such as [`ADNLPModels`](https://github.com/JuliaSmoothOptimizers/ADNLPModels.jl) is that
 they provide sparse derivates.
 
-Models using the legacy JuMP macros can be migrated by replacing `@NLobjective`,
-`@NLconstraint`, and `@NLexpression` with `@objective`, `@constraint`, and
-`@expression`, and registering user-defined operators with `@operator`.
-
 Let's define the famous Rosenbrock function
 ```math
 f(x) = (x_1 - 1)^2 + 100(x_2 - x_1^2)^2,
