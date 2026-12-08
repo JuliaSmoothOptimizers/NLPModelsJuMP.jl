@@ -16,14 +16,12 @@ end
 
 Construct a `MathOptNLPModel` from a `JuMP` model. The `backend` selects the
 model and evaluator for the objective and for quadratic and nonlinear constraints.
-A legacy `MOI.NLPBlock` can still supply its own evaluator.
 Linear constraint rows come first, followed by the rows in the backend model’s order.
 
 `hessian` should be set to `false` for multivariate user-defined functions registered without hessian.
 """
 function MathOptNLPModel(jmodel::JuMP.Model; kws...)
-  _nlp_sync!(jmodel)
-  return MathOptNLPModel(JuMP.backend(jmodel); kws...)
+  return MathOptNLPModel(_jump_backend(jmodel); kws...)
 end
 
 function MathOptNLPModel(moimodel::MOI.ModelLike; kws...)
@@ -38,6 +36,9 @@ function nlp_model(
   objective = nothing,
 )
   attrs = MOI.get(moimodel, MOI.ListOfModelAttributesSet())
+  if MOI.NLPBlock() in attrs
+    throw(MOI.UnsupportedAttribute(MOI.NLPBlock(), "Use scalar nonlinear functions instead."))
+  end
   sense = MOI.get(moimodel, MOI.ObjectiveSense())
   if !isnothing(objective)
     sense = MOI.MIN_SENSE
@@ -45,20 +46,35 @@ function nlp_model(
     F = MOI.get(moimodel, MOI.ObjectiveFunctionType())
     objective = MOI.get(moimodel, MOI.ObjectiveFunction{F}())
   end
-  index_map, nvar, x0 = parser_variables(moimodel)
+  dest, index_map = _backend_model(moimodel, backend, objective)
+  bounds = MOI.Utilities.variable_bounds(dest)
+  nvar = length(bounds.lower)
+  x0 = zeros(nvar)
+  if MOI.VariablePrimalStart() in MOI.get(moimodel, MOI.ListOfVariableAttributesSet())
+    for x in MOI.get(moimodel, MOI.ListOfVariableIndices())
+      value = MOI.get(moimodel, MOI.VariablePrimalStart(), x)
+      if !isnothing(value)
+        x0[index_map[x].value] = value
+      end
+    end
+  end
   lincon, lin_lcon, lin_ucon = _linear_constraints(moimodel, index_map)
   nlin = length(lin_lcon)
-  block, lvar, uvar = _nlp_block(moimodel, backend, index_map; objective)
-  evaluator = block.evaluator
-  nlcon = parser_NL(block; hessian)
+  evaluator = MOI.Nonlinear.Evaluator(dest, backend, MOI.get(dest, MOI.ListOfVariableIndices()))
+  nlcon = parser_NL(
+    evaluator,
+    MOI.Utilities.constraint_bounds(dest);
+    hessian,
+    has_objective = !isnothing(objective),
+  )
   ncon = nlin + nlcon.nnln
   features = MOI.features_available(evaluator)
   jac_products = ncon > 0 && (nlcon.nnln == 0 || :JacVec in features)
   meta = NLPModelMeta(
     nvar,
     x0 = x0,
-    lvar = lvar,
-    uvar = uvar,
+    lvar = bounds.lower,
+    uvar = bounds.upper,
     ncon = ncon,
     lcon = vcat(lin_lcon, nlcon.nl_lcon),
     ucon = vcat(lin_ucon, nlcon.nl_ucon),
@@ -68,7 +84,7 @@ function nlp_model(
     lin_nnzj = lincon.nnzj,
     nln_nnzj = nlcon.nnzj,
     minimize = sense != MOI.MAX_SENSE,
-    islp = !(MOI.NLPBlock() in attrs) && objective isa Union{Nothing, VI, SAF} && nlin == ncon,
+    islp = objective isa Union{Nothing, VI, SAF} && nlin == ncon,
     name = name,
     jprod_available = jac_products,
     jtprod_available = jac_products,
