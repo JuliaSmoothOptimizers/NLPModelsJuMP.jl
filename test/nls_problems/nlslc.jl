@@ -23,7 +23,7 @@ function nlslc()
 
   @constraint(nls, 15.0 * x[15] - 21.0 == 1.0)
 
-  @NLexpression(nls, F[i = 1:15], x[i]^2 - i^2)
+  @expression(nls, F[i = 1:15], x[i]^2 - i^2)
 
   return MathOptNLSModel(nls, F, name = "nlslc")
 end

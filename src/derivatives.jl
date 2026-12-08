@@ -1,16 +1,16 @@
-function NLPModels.obj(nlp::MathOptNLPModel, x::AbstractVector)
+function NLPModels.obj(nlp::_MathOptModel, x::AbstractVector)
   increment!(nlp, :neval_obj)
   return MOI.eval_objective(nlp.eval, x)
 end
 
-function NLPModels.grad!(nlp::MathOptNLPModel, x::AbstractVector, g::AbstractVector)
+function NLPModels.grad!(nlp::_MathOptModel, x::AbstractVector, g::AbstractVector)
   increment!(nlp, :neval_grad)
   MOI.eval_objective_gradient(nlp.eval, g, x)
   return g
 end
 
 function NLPModels.hess_structure!(
-  nlp::MathOptNLPModel,
+  nlp::_MathOptModel,
   rows::AbstractVector{<:Integer},
   cols::AbstractVector{<:Integer},
 )
@@ -23,7 +23,7 @@ function NLPModels.hess_structure!(
 end
 
 function NLPModels.hess_coord!(
-  nlp::MathOptNLPModel,
+  nlp::_MathOptModel,
   x::AbstractVector,
   y::AbstractVector,
   vals::AbstractVector;
@@ -44,7 +44,7 @@ function NLPModels.hess_coord!(
 end
 
 function NLPModels.hess_coord!(
-  nlp::MathOptNLPModel,
+  nlp::_MathOptModel,
   x::AbstractVector,
   vals::AbstractVector;
   obj_weight::Float64 = 1.0,
@@ -58,7 +58,7 @@ function NLPModels.hess_coord!(
 end
 
 function NLPModels.hprod!(
-  nlp::MathOptNLPModel,
+  nlp::_MathOptModel,
   x::AbstractVector,
   y::AbstractVector,
   v::AbstractVector,
@@ -81,7 +81,7 @@ function NLPModels.hprod!(
 end
 
 function NLPModels.hprod!(
-  nlp::MathOptNLPModel,
+  nlp::_MathOptModel,
   x::AbstractVector,
   v::AbstractVector,
   hv::AbstractVector;

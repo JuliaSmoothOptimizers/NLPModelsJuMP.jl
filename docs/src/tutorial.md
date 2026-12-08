@@ -184,8 +184,8 @@ using NLPModels, NLPModelsJuMP, JuMP
 model = Model()
 x0 = [-1.2; 1.0]
 @variable(model, x[i=1:2], start=x0[i])
-@NLexpression(model, F1, x[1] - 1)
-@NLexpression(model, F2, 10 * (x[2] - x[1]^2))
+@expression(model, F1, x[1] - 1)
+@expression(model, F2, 10 * (x[2] - x[1]^2))
 
 nls = MathOptNLSModel(model, [F1, F2], name="rosen-nls")
 
