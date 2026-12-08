@@ -39,7 +39,8 @@ function nlp_model(
   backend = MOI.Nonlinear.SparseReverseMode(),
 )
   index_map, nvar, x0 = parser_variables(moimodel)
-  nlin, lincon, lin_lcon, lin_ucon = parser_MOI(moimodel, index_map)
+  lincon, lin_lcon, lin_ucon = _linear_constraints(moimodel, index_map)
+  nlin = length(lin_lcon)
 
   nlp_data, lvar, uvar = _nlp_block(moimodel, backend, index_map)
   nlcon = parser_NL(nlp_data, hessian = hessian)

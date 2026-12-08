@@ -169,66 +169,11 @@ function coo_sym_dot(
   return xᵀAy
 end
 
-"""
-    parser_SAF(fun, set, linrows, lincols, linvals, nlin, lin_lcon, lin_ucon, index_map)
+_scalar_rows(f::MOI.AbstractScalarFunction, set) = ((f, set),)
 
-Parse a `ScalarAffineFunction` fun with its associated set.
-`linrows`, `lincols`, `linvals`, `lin_lcon` and `lin_ucon` are updated.
-"""
-function parser_SAF(fun, set, linrows, lincols, linvals, nlin, lin_lcon, lin_ucon, index_map)
-  _index(v::MOI.VariableIndex) = index_map[v].value
-
-  # Parse a ScalarAffineTerm{Float64}(coefficient, variable)
-  for term in fun.terms
-    push!(linrows, nlin + 1)
-    push!(lincols, _index(term.variable))
-    push!(linvals, term.coefficient)
-  end
-
-  if typeof(set) in (MOI.Interval{Float64}, MOI.GreaterThan{Float64})
-    push!(lin_lcon, -fun.constant + set.lower)
-  elseif typeof(set) == MOI.EqualTo{Float64}
-    push!(lin_lcon, -fun.constant + set.value)
-  else
-    push!(lin_lcon, -Inf)
-  end
-
-  if typeof(set) in (MOI.Interval{Float64}, MOI.LessThan{Float64})
-    push!(lin_ucon, -fun.constant + set.upper)
-  elseif typeof(set) == MOI.EqualTo{Float64}
-    push!(lin_ucon, -fun.constant + set.value)
-  else
-    push!(lin_ucon, Inf)
-  end
-end
-
-"""
-    parser_VAF(fun, set, linrows, lincols, linvals, nlin, lin_lcon, lin_ucon, index_map)
-
-Parse a `VectorAffineFunction` fun with its associated set.
-`linrows`, `lincols`, `linvals`, `lin_lcon` and `lin_ucon` are updated.
-"""
-function parser_VAF(fun, set, linrows, lincols, linvals, nlin, lin_lcon, lin_ucon, index_map)
-  _index(v::MOI.VariableIndex) = index_map[v].value
-
-  # Parse a VectorAffineTerm{Float64}(output_index, scalar_term)
-  for term in fun.terms
-    push!(linrows, nlin + term.output_index)
-    push!(lincols, _index(term.scalar_term.variable))
-    push!(linvals, term.scalar_term.coefficient)
-  end
-
-  if typeof(set) in (MOI.Nonnegatives, MOI.Zeros)
-    append!(lin_lcon, -fun.constants)
-  else
-    append!(lin_lcon, -Inf * ones(set.dimension))
-  end
-
-  if typeof(set) in (MOI.Nonpositives, MOI.Zeros)
-    append!(lin_ucon, -fun.constants)
-  else
-    append!(lin_ucon, Inf * ones(set.dimension))
-  end
+function _scalar_rows(f::MOI.AbstractVectorFunction, set)
+  scalar_set = MOI.Utilities.scalar_set_type(typeof(set), Float64)(0.0)
+  return ((row, scalar_set) for row in MOI.Utilities.scalarize(f))
 end
 
 function _add_quadratic_constraint(model, f::SQF, set)
@@ -241,69 +186,41 @@ function _add_quadratic_constraint(model, f::SQF, set)
 end
 
 function _add_quadratic_constraint(model, f::VQF, set)
-  scalar_set = MOI.Utilities.scalar_set_type(typeof(set), Float64)(0.0)
-  for row in MOI.Utilities.scalarize(f)
+  for (row, scalar_set) in _scalar_rows(f, set)
     _add_quadratic_constraint(model, row, scalar_set)
   end
   return
 end
 
-"""
-    parser_MOI(moimodel, index_map)
-
-Parse linear constraints of a `MOI.ModelLike`.
-"""
-function parser_MOI(moimodel, index_map)
-
-  # Variables associated to linear constraints
-  nlin = 0
-  linrows = Int[]
-  lincols = Int[]
-  linvals = Float64[]
-  lin_lcon = Float64[]
-  lin_ucon = Float64[]
-
-  contypes = MOI.get(moimodel, MOI.ListOfConstraintTypesPresent())
-  for (F, S) in contypes
-    if (F, S) == (MOI.VectorOfVariables, ORACLE)
+# NLPModels exposes the constant Jacobian of the linear rows separately.
+function _linear_constraints(src, index_map)
+  jacobian = COO(Int[], Int[], Float64[])
+  lower, upper = Float64[], Float64[]
+  for (F, S) in MOI.get(src, MOI.ListOfConstraintTypesPresent())
+    if !_linear_rows(F, S)
       continue
     end
-    (F == VNF) && error(
-      "The function $F is not supported. Please use `.<=`, `.==`, and `.>=` in your constraints to ensure compatibility with ScalarNonlinearFunction.",
-    )
-    F <: AF || F <: QF || F == SNF || F == VI || error("Function $F is not supported.")
-    S <: LS || error("Set $S is not supported.")
-    if F == SNF
-      continue
-    end
-
-    conindices = MOI.get(moimodel, MOI.ListOfConstraintIndices{F, S}())
-    for cidx in conindices
-      if F == VI
-        fun = MOI.get(moimodel, MOI.ConstraintFunction(), cidx)
-        index_map[cidx] = MOI.ConstraintIndex{F, S}(fun.value)
-        continue
-      end
-      index_map[cidx] = MOI.ConstraintIndex{F, S}(nlin)
-      if !(F <: AF)
-        continue
-      end
-      fun = MOI.get(moimodel, MOI.ConstraintFunction(), cidx)
-      set = MOI.get(moimodel, MOI.ConstraintSet(), cidx)
-      if F == SAF
-        parser_SAF(fun, set, linrows, lincols, linvals, nlin, lin_lcon, lin_ucon, index_map)
-        nlin += 1
-      else
-        parser_VAF(fun, set, linrows, lincols, linvals, nlin, lin_lcon, lin_ucon, index_map)
-        nlin += set.dimension
+    for (i, ci) in enumerate(MOI.get(src, MOI.ListOfConstraintIndices{F, S}()))
+      index_map[ci] = MOI.ConstraintIndex{F, S}(i)
+      f = MOI.get(src, MOI.ConstraintFunction(), ci)
+      set = MOI.get(src, MOI.ConstraintSet(), ci)
+      for (row, scalar_set) in _scalar_rows(f, set)
+        bounds = MOI.Interval(scalar_set)
+        push!(lower, bounds.lower - row.constant)
+        push!(upper, bounds.upper - row.constant)
+        for term in row.terms
+          push!(jacobian.rows, length(lower))
+          push!(jacobian.cols, index_map[term.variable].value)
+          push!(jacobian.vals, term.coefficient)
+        end
       end
     end
   end
-  coo = COO(linrows, lincols, linvals)
-  lin_nnzj = length(linvals)
-  lincon = LinearConstraints(coo, lin_nnzj)
-  return nlin, lincon, lin_lcon, lin_ucon
+  return LinearConstraints(jacobian, length(jacobian.vals)), lower, upper
 end
+
+_linear_rows(F, S) = (F == SAF && S <: ALS) || (F == VAF && S <: VLS)
+_quadratic_rows(F, S) = (F == SQF && S <: ALS) || (F == VQF && S <: VLS)
 
 # Linear rows and objectives are parsed separately and quadratic rows are added
 # by `_add_quadratic_constraint`.
@@ -314,11 +231,14 @@ function _copy_to_backend(attr::MOI.AbstractModelAttribute)
   return attr isa Union{MOI.UserDefinedFunction, MOI.ObjectiveSense, MOI.ObjectiveFunction{SNF}}
 end
 function _copy_to_backend((F, S)::Tuple{Type, Type})
-  return F == VI || F == SNF || (F, S) == (MOI.VectorOfVariables, ORACLE)
+  return !_linear_rows(F, S) && !_quadratic_rows(F, S)
 end
 
 function _nlp_block(src, backend, index_map)
   types = MOI.get(src, MOI.ListOfConstraintTypesPresent())
+  if (VI, MOI.Parameter{Float64}) in types
+    throw(MOI.UnsupportedConstraint{VI, MOI.Parameter{Float64}}())
+  end
   has_objective = MOI.get(src, MOI.ObjectiveFunctionType()) <: SNF
   legacy = MOI.get(src, MOI.NLPBlock())
   has_oracles = (MOI.VectorOfVariables, ORACLE) in types
@@ -348,11 +268,15 @@ function _nlp_block(src, backend, index_map)
     MOI.set(dest, MOI.ObjectiveSense(), MOI.MIN_SENSE)
   end
   for (F, S) in types
-    for ci in MOI.get(src, MOI.ListOfConstraintIndices{F, S}())
-      if F <: QF
+    if _linear_rows(F, S)
+      continue
+    end
+    for (i, ci) in enumerate(MOI.get(src, MOI.ListOfConstraintIndices{F, S}()))
+      if _quadratic_rows(F, S)
         f = MOI.Utilities.map_indices(dest_map, MOI.get(src, MOI.ConstraintFunction(), ci))
-        _add_quadratic_constraint(dest, f, MOI.get(src, MOI.ConstraintSet(), ci))
-      elseif F == SNF || (F, S) == (MOI.VectorOfVariables, ORACLE)
+        result = _add_quadratic_constraint(dest, f, MOI.get(src, MOI.ConstraintSet(), ci))
+        index_map[ci] = result isa typeof(ci) ? result : MOI.ConstraintIndex{F, S}(i)
+      else
         index_map[ci] = dest_map[ci]
       end
     end

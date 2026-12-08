@@ -32,7 +32,8 @@ function MathOptNLSModel(cmodel::JuMP.Model, F; hessian::Bool = true, name::Stri
 
   _nlp_sync!(cmodel)
   moimodel = backend(cmodel)
-  nlin, lincon, lin_lcon, lin_ucon = parser_MOI(moimodel, index_map)
+  lincon, lin_lcon, lin_ucon = _linear_constraints(moimodel, index_map)
+  nlin = length(lin_lcon)
 
   nlp_data, lvar, uvar = _nlp_block(moimodel, MOI.Nonlinear.SparseReverseMode(), index_map)
   nlcon = parser_NL(nlp_data, hessian = hessian)
