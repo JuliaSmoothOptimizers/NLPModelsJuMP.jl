@@ -43,15 +43,6 @@ function test_runtests()
       #  Expression: status in (MOI.DUAL_INFEASIBLE, MOI.NORM_LIMIT, MOI.INFEASIBLE_OR_UNBOUNDED)
       #   Evaluated: MathOptInterface.ITERATION_LIMIT in (MathOptInterface.DUAL_INFEASIBLE, MathOptInterface.NORM_LIMIT, MathOptInterface.INFEASIBLE_OR_UNBOUNDED)
       r"test_solve_TerminationStatus_DUAL_INFEASIBLE$",
-      # AssertionError: feat in MOI.features_available(d)
-      r"test_nonlinear_invalid$",
-      # Unsupported feature JacVec
-      r"test_nonlinear_objective$",
-      r"test_nonlinear_objective_and_moi_objective_test$",
-      r"test_nonlinear_without_objective$",
-      r"test_nonlinear_hs071_NLPBlockDual$",
-      r"test_nonlinear_hs071_no_hessian$",
-      r"test_nonlinear_hs071$",
       # Require hessian = false in the constructor of MathOptNLPModel
       r"test_nonlinear_expression_multivariate_function$",
       # FIXME We should look over all attributes set and error

@@ -4,7 +4,7 @@ import SolverCore
     Optimizer()
 
 Set `MOI.AutomaticDifferentiationBackend()` to select the backend that the next
-`MOI.copy_to` will use for nonlinear objectives and constraints.
+`MOI.copy_to` will use for the objective and nonlinear constraints.
 """
 mutable struct Optimizer <: MOI.AbstractOptimizer
   options::Dict{String, Any}
@@ -77,16 +77,10 @@ MOI.get(optimizer::Optimizer, ::MOI.Silent) = optimizer.silent
 ### MOI.AbstractModelAttribute
 ###
 
-function MOI.supports(
-  ::Optimizer,
-  ::Union{
-    MOI.ObjectiveSense,
-    MOI.ObjectiveFunction{<:Union{LinQuad, MOI.ScalarNonlinearFunction}},
-    MOI.NLPBlock,
-    MOI.UserDefinedFunction,
-  },
-)
-  return true
+MOI.supports(::Optimizer, ::MOI.NLPBlock) = false
+
+function MOI.supports(opt::Optimizer, attr::MOI.AbstractModelAttribute)
+  return MOI.supports(MOI.Nonlinear.model(opt.ad_backend), attr)
 end
 
 ###
@@ -101,13 +95,22 @@ end
 ### `supports_constraint`
 ###
 
-MOI.supports_constraint(::Optimizer, ::Type{VI}, ::Type{<:ALS}) = true
-MOI.supports_constraint(::Optimizer, ::Type{SAF}, ::Type{<:ALS}) = true
-MOI.supports_constraint(::Optimizer, ::Type{VAF}, ::Type{<:VLS}) = true
-MOI.supports_constraint(::Optimizer, ::Type{SQF}, ::Type{<:ALS}) = true
-MOI.supports_constraint(::Optimizer, ::Type{VQF}, ::Type{<:VLS}) = true
-MOI.supports_constraint(::Optimizer, ::Type{SNF}, ::Type{<:ALS}) = true
-MOI.supports_constraint(::Optimizer, ::Type{MOI.VectorOfVariables}, ::Type{ORACLE}) = true
+function MOI.supports_constraint(
+  opt::Optimizer,
+  F::Type{<:MOI.AbstractFunction},
+  S::Type{<:MOI.AbstractSet},
+)
+  if _linear_rows(F, S)
+    return true
+  end
+  model = MOI.Nonlinear.model(opt.ad_backend)
+  if _quadratic_rows(F, S)
+    scalar_set = F == VQF ? MOI.Utilities.scalar_set_type(S, Float64) : S
+    return MOI.supports_constraint(model, SQF, scalar_set) ||
+           MOI.supports_constraint(model, SNF, scalar_set)
+  end
+  return MOI.supports_constraint(model, F, S)
+end
 
 function MOI.copy_to(dest::Optimizer, src::MOI.ModelLike)
   if !haskey(dest.options, "solver")

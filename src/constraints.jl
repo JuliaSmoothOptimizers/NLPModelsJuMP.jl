@@ -1,8 +1,5 @@
 const _MathOptModel = Union{MathOptNLPModel, MathOptNLSModel}
 
-_constraint_evaluator(nlp::MathOptNLPModel) = nlp.eval
-_constraint_evaluator(nls::MathOptNLSModel) = nls.ceval
-
 function NLPModels.cons_lin!(nlp::_MathOptModel, x::AbstractVector, c::AbstractVector)
   increment!(nlp, :neval_cons_lin)
   J = nlp.lincon.jacobian
@@ -11,7 +8,7 @@ end
 
 function _cons_nln!(nlp, x, c)
   if nlp.nlcon.nnln > 0
-    MOI.eval_constraint(_constraint_evaluator(nlp), c, x)
+    MOI.eval_constraint(nlp.eval, c, x)
   end
   return c
 end
@@ -71,7 +68,7 @@ end
 
 function _jac_nln_coord!(nlp, x, vals)
   if nlp.nlcon.nnln > 0
-    MOI.eval_constraint_jacobian(_constraint_evaluator(nlp), vals, x)
+    MOI.eval_constraint_jacobian(nlp.eval, vals, x)
   end
   return vals
 end
@@ -102,7 +99,7 @@ end
 
 function _jprod_nln!(nlp, x, v, Jv)
   if nlp.nlcon.nnln > 0
-    MOI.eval_constraint_jacobian_product(_constraint_evaluator(nlp), Jv, x, v)
+    MOI.eval_constraint_jacobian_product(nlp.eval, Jv, x, v)
   end
   return Jv
 end
@@ -144,7 +141,7 @@ end
 
 function _jtprod_nln!(nlp, x, v, Jtv)
   if nlp.nlcon.nnln > 0
-    MOI.eval_constraint_jacobian_transpose_product(_constraint_evaluator(nlp), Jtv, x, v)
+    MOI.eval_constraint_jacobian_transpose_product(nlp.eval, Jtv, x, v)
   else
     fill!(Jtv, 0)
   end
