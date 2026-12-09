@@ -1,33 +1,18 @@
-using LinearAlgebra, SparseArrays
+using LinearAlgebra
 
 using NLPModels
-import NLPModels.increment!, NLPModels.decrement!
 
 using JuMP, MathOptInterface
 const MOI = MathOptInterface
 
-# VariableIndex
-const VI = MOI.VariableIndex  # VariableIndex(value)
-
-# ScalarAffineFunctions and VectorAffineFunctions
-const SAF = MOI.ScalarAffineFunction{Float64}  # ScalarAffineFunction{T}(terms, constant)
-const VAF = MOI.VectorAffineFunction{Float64}  # VectorAffineFunction{T}(terms, constants)
-const AF = Union{SAF, VAF}
-
-# ScalarQuadraticFunctions and VectorQuadraticFunctions
-const SQF = MOI.ScalarQuadraticFunction{Float64}  # ScalarQuadraticFunction{T}(affine_terms, quadratic_terms, constant)
-const VQF = MOI.VectorQuadraticFunction{Float64}  # VectorQuadraticFunction{T}(affine_terms, quadratic_terms, constants)
-const QF = Union{SQF, VQF}
-
-# ScalarNonlinearFunction and VectorNonlinearFunction
+const VI = MOI.VariableIndex
+const SAF = MOI.ScalarAffineFunction{Float64}
+const VAF = MOI.VectorAffineFunction{Float64}
+const SQF = MOI.ScalarQuadraticFunction{Float64}
+const VQF = MOI.VectorQuadraticFunction{Float64}
 const SNF = MOI.ScalarNonlinearFunction
-const VNF = MOI.VectorNonlinearFunction
-const NF = Union{SNF, VNF}
-
-# VectorNonlinearOracle
 const ORACLE = MOI.VectorNonlinearOracle{Float64}
-
-# AffLinSets and VecLinSets
+const LinQuad = Union{VI, SAF, SQF}
 const ALS = Union{
   MOI.EqualTo{Float64},
   MOI.GreaterThan{Float64},
@@ -35,27 +20,15 @@ const ALS = Union{
   MOI.Interval{Float64},
 }
 const VLS = Union{MOI.Nonnegatives, MOI.Nonpositives, MOI.Zeros}
-const LS = Union{ALS, VLS}
-
-# Expressions
-const VF = VariableRef
-const AE = GenericAffExpr{Float64, VariableRef}
-const LE = Union{VF, AE}
-const QE = GenericQuadExpr{Float64, VariableRef}
-const NLE = NonlinearExpression
-
-const LinQuad = Union{VI, SAF, SQF}
 
 # Sparse matrix in coordinate format
-mutable struct COO
+struct COO
   rows::Vector{Int}
   cols::Vector{Int}
   vals::Vector{Float64}
 end
 
-COO() = COO(Int[], Int[], Float64[])
-
-mutable struct LinearConstraints
+struct LinearConstraints
   jacobian::COO
   nnzj::Int
 end
@@ -74,7 +47,7 @@ Structure containing Jacobian and Hessian structures of nonlinear constraints:
 - hess_cols: column indices of the Hessian in COO format
 - nnzh: number of non-zero entries in the Hessian
 """
-mutable struct NonLinearStructure
+struct NonLinearStructure
   nnln::Int
   nl_lcon::Vector{Float64}
   nl_ucon::Vector{Float64}
@@ -84,89 +57,6 @@ mutable struct NonLinearStructure
   hess_rows::Vector{Int}
   hess_cols::Vector{Int}
   nnzh::Int
-end
-
-mutable struct LinearEquations
-  jacobian::COO
-  constants::Vector{Float64}
-  nnzj::Int
-end
-
-mutable struct Objective
-  type::String
-  constant::Float64
-  gradient::SparseVector{Float64}
-  hessian::COO
-  nnzh::Int
-end
-
-"""
-    replace!(ex, x)
-
-Walk the expression `ex` and substitute in the actual variables `x`.
-"""
-function replace!(ex, x)
-  if isa(ex, Expr)
-    for (i, arg) in enumerate(ex.args)
-      if isa(arg, Expr)
-        if arg.head == :ref && arg.args[1] == :x
-          ex.args[i] = x[arg.args[2].value]
-        else
-          replace!(arg, x)
-        end
-      end
-    end
-  end
-end
-
-"""
-    coo_sym_add_mul!(rows, cols, vals, x, y, α)
-
-Perform the update `y ← y + α * A * x` where `A` is a symmetric matrix in COO format given by `(rows, cols, vals)`.
-Only one triangle of `A` should be passed.
-"""
-function coo_sym_add_mul!(
-  rows::AbstractVector{<:Integer},
-  cols::AbstractVector{<:Integer},
-  vals::AbstractVector,
-  x::AbstractVector,
-  y::AbstractVector,
-  α::Float64,
-)
-  nnz = length(vals)
-  @inbounds for k = 1:nnz
-    i, j, c = rows[k], cols[k], vals[k]
-    y[i] += α * c * x[j]
-    if i ≠ j
-      y[j] += α * c * x[i]
-    end
-  end
-  return y
-end
-
-"""
-    coo_sym_dot(rows, cols, vals, x, y)
-
-Compute the product `xᵀAy` of a symmetric matrix `A` given by `(rows, cols, vals)`.
-Only one triangle of `A` should be passed.
-"""
-function coo_sym_dot(
-  rows::AbstractVector{<:Integer},
-  cols::AbstractVector{<:Integer},
-  vals::AbstractVector,
-  x::AbstractVector,
-  y::AbstractVector,
-)
-  xᵀAy = 0.0
-  nnz = length(vals)
-  @inbounds for k = 1:nnz
-    i, j, c = rows[k], cols[k], vals[k]
-    xᵀAy += c * x[i] * y[j]
-    if i ≠ j
-      xᵀAy += c * x[j] * y[i]
-    end
-  end
-  return xᵀAy
 end
 
 _scalar_rows(f::MOI.AbstractScalarFunction, set) = ((f, set),)
@@ -413,214 +303,12 @@ function parser_variables(model::MOI.ModelLike)
   return index_map, nvar, x0
 end
 
-"""
-    parser_objective_MOI(moimodel, nvar, index_map)
-
-Parse linear and quadratic objective of a `MOI.ModelLike`.
-"""
-function parser_objective_MOI(moimodel, nvar, index_map)
-  _index(v::MOI.VariableIndex) = index_map[v].value
-
-  # Variables associated to linear and quadratic objective
-  type = "UNKNOWN"
-  constant = 0.0
-  vect = spzeros(Float64, nvar)
-  rows = Int[]
-  cols = Int[]
-  vals = Float64[]
-
-  fobj = MOI.get(moimodel, MOI.ObjectiveFunction{LinQuad}())
-
-  # Single Variable
-  if typeof(fobj) == VI
-    type = "LINEAR"
-    vect[_index(fobj)] = 1.0
+function _jump_backend(model::JuMP.Model)
+  legacy = JuMP.nonlinear_model(model)
+  if !isnothing(legacy) && !MOI.is_empty(legacy)
+    throw(MOI.UnsupportedAttribute(MOI.NLPBlock(), "Use @objective, @constraint, and @expression."))
   end
-
-  # Linear objective
-  if typeof(fobj) == SAF
-    type = "LINEAR"
-    constant = fobj.constant
-    for term in fobj.terms
-      vect[_index(term.variable)] += term.coefficient
-    end
-  end
-
-  # Quadratic objective
-  if typeof(fobj) == SQF
-    type = "QUADRATIC"
-    constant = fobj.constant
-    for term in fobj.affine_terms
-      vect[_index(term.variable)] += term.coefficient
-    end
-    for term in fobj.quadratic_terms
-      i = _index(term.variable_1)
-      j = _index(term.variable_2)
-      if i ≥ j
-        push!(rows, i)
-        push!(cols, j)
-      else
-        push!(rows, j)
-        push!(cols, i)
-      end
-      push!(vals, term.coefficient)
-    end
-  end
-  return Objective(type, constant, vect, COO(rows, cols, vals), length(vals))
-end
-
-"""
-    parser_linear_expression(cmodel, nvar, index_map, F)
-
-Parse linear expressions of type `VariableRef` and `GenericAffExpr{Float64,VariableRef}`.
-"""
-function parser_linear_expression(cmodel, nvar, index_map, F)
-
-  # Variables associated to linear expressions
-  rows = Int[]
-  cols = Int[]
-  vals = Float64[]
-  constants = Float64[]
-
-  # Linear least squares model
-  nlinequ = 0
-  F_is_array_of_containers = F isa Array{<:AbstractArray}
-  if F_is_array_of_containers
-    @objective(cmodel, Min, 0.0 + 0.5 * sum(sum(Fi^2 for Fi in FF if isa(Fi, LE)) for FF in F))
-    for FF in F, expr in FF
-      isa(expr, QE) && @warn("GenericQuadExpr{Float64, VariableRef} are not supported.")
-      if isa(expr, AE)
-        nlinequ += 1
-        for (i, key) in enumerate(expr.terms.keys)
-          push!(rows, nlinequ)
-          push!(cols, key.index.value)
-          push!(vals, expr.terms.vals[i])
-        end
-        push!(constants, expr.constant)
-      end
-      if isa(expr, VF)
-        nlinequ += 1
-        push!(rows, nlinequ)
-        push!(cols, expr.index.value)
-        push!(vals, 1.0)
-        push!(constants, 0.0)
-      end
-    end
-  else
-    @objective(cmodel, Min, 0.0 + 0.5 * sum(Fi^2 for Fi in F if isa(Fi, LE)))
-    for expr in F
-      isa(expr, QE) && @warn("GenericQuadExpr{Float64, VariableRef} are not supported.")
-      if isa(expr, AE)
-        nlinequ += 1
-        for (i, key) in enumerate(expr.terms.keys)
-          push!(rows, nlinequ)
-          push!(cols, key.index.value)
-          push!(vals, expr.terms.vals[i])
-        end
-        push!(constants, expr.constant)
-      end
-      if isa(expr, VF)
-        nlinequ += 1
-        push!(rows, nlinequ)
-        push!(cols, expr.index.value)
-        push!(vals, 1.0)
-        push!(constants, 0.0)
-      end
-    end
-  end
-  moimodel = backend(cmodel)
-  lls = parser_objective_MOI(moimodel, nvar, index_map)
-  return lls, LinearEquations(COO(rows, cols, vals), constants, length(vals)), nlinequ
-end
-
-"""
-    add_constraint_model(Fmodel, Fi)
-
-Add the nonlinear constraint `Fi == 0` to the model `Fmodel`.
-If `Fi` is an Array, then we iterate over each component.
-"""
-function add_constraint_model(Fmodel, Fi::NLE)
-  Fmodel.nlp_model.last_constraint_index += 1
-  ci = MOI.Nonlinear.ConstraintIndex(Fmodel.nlp_model.last_constraint_index)
-  index = Fi.index
-  Fmodel.nlp_model.constraints[ci] =
-    MOI.Nonlinear.Constraint(Fmodel.nlp_model.expressions[index], MOI.EqualTo{Float64}(0.0))
-  return nothing
-end
-
-function add_constraint_model(Fmodel, Fi::LE)
-  return nothing
-end
-
-function add_constraint_model(Fmodel, Fi::QE)
-  @warn("GenericQuadExpr{Float64, VariableRef} are not supported.")
-end
-
-function add_constraint_model(Fmodel, Fi::AbstractArray)
-  for Fj in Fi
-    add_constraint_model(Fmodel, Fj)
-  end
-end
-
-"""
-    parser_nonlinear_expression(cmodel, nvar, F; hessian)
-
-Parse nonlinear expressions of type `NonlinearExpression`.
-"""
-function parser_nonlinear_expression(cmodel, nvar, F; hessian::Bool = true)
-
-  # Nonlinear least squares model
-  F_is_array_of_containers = F isa Array{<:AbstractArray}
-  nnlnequ = 0
-  if F_is_array_of_containers
-    nnlnequ = sum(sum(isa(Fi, NLE) for Fi in FF) for FF in F)
-    if nnlnequ > 0
-      @NLobjective(cmodel, Min, 0.5 * sum(sum(Fi^2 for Fi in FF if isa(Fi, NLE)) for FF in F))
-    end
-  else
-    nnlnequ = sum(isa(Fi, NLE) for Fi in F)
-    if nnlnequ > 0
-      @NLobjective(cmodel, Min, 0.5 * sum(Fi^2 for Fi in F if isa(Fi, NLE)))
-    end
-  end
-
-  Fmodel = JuMP.Model()
-  @variable(Fmodel, x[1:nvar])
-  JuMP._init_NLP(Fmodel)
-  if cmodel.nlp_model ≠ nothing
-    Fmodel.nlp_model.expressions = cmodel.nlp_model.expressions
-    Fmodel.nlp_model.operators = cmodel.nlp_model.operators
-    for Fi in F
-      add_constraint_model(Fmodel, Fi)
-    end
-  end
-
-  Feval = NLPEvaluator(Fmodel)
-  MOI.initialize(Feval, hessian ? [:Grad, :Jac, :JacVec, :Hess, :HessVec] : [:Grad, :Jac, :JacVec])
-
-  Fjac = Feval ≠ nothing ? MOI.jacobian_structure(Feval) : Tuple{Int, Int}[]
-  Fjac_rows = Feval ≠ nothing ? getindex.(Fjac, 1) : Int[]
-  Fjac_cols = Feval ≠ nothing ? getindex.(Fjac, 2) : Int[]
-  nl_Fnnzj = length(Fjac)
-
-  Fhess = hessian && Feval ≠ nothing ? MOI.hessian_lagrangian_structure(Feval) : Tuple{Int, Int}[]
-  Fhess_rows = hessian && Feval ≠ nothing ? getindex.(Fhess, 1) : Int[]
-  Fhess_cols = hessian && Feval ≠ nothing ? getindex.(Fhess, 2) : Int[]
-  nl_Fnnzh = length(Fhess)
-
-  nlequ = NonLinearStructure(
-    nnlnequ,
-    Float64[],
-    Float64[],
-    Fjac_rows,
-    Fjac_cols,
-    nl_Fnnzj,
-    Fhess_rows,
-    Fhess_cols,
-    nl_Fnnzh,
-  )
-
-  return Feval, nlequ, nnlnequ
+  return JuMP.backend(model)
 end
 
 function _nlp_sync!(model::JuMP.Model)

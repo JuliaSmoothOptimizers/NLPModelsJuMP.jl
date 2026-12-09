@@ -135,6 +135,35 @@ end
   @test NLPModels.cons(nls, [1.0]) ≈ [sin(1.0)]
 end
 
+@testset "Least-squares residuals use the selected backend" begin
+  model = JuMP.Model()
+  unused = JuMP.@variable(model)
+  x = JuMP.@variable(model)
+  JuMP.delete(model, unused)
+  JuMP.@objective(model, Max, 3x)
+  JuMP.@operator(model, op_cube, 1, t -> t^3)
+  # Mix row types so that the backend stores the quadratic before the cubic.
+  backend = CustomAD()
+  nls = NLPModelsJuMP.MathOptNLSModel(model, Any[op_cube(x), x ^ 2 + 1, x - 1]; backend)
+  @test length(backend.models) == 2
+  @test JuMP.objective_sense(model) == MOI.MAX_SENSE
+  @test JuMP.coefficient(JuMP.objective_function(model), x) == 3.0
+  @test nls.meta.minimize
+  @test nls.nls_meta.lin == [1]
+  F, J, H = [1.0, 8.0, 5.0], [1.0, 12.0, 4.0], [0.0, 12.0, 2.0]
+  @test NLPModels.residual(nls, [2.0]) == F
+  @test vec(Matrix(NLPModels.jac_residual(nls, [2.0]))) == J
+  @test NLPModels.jprod_residual(nls, [2.0], [2.0]) == 2J
+  @test NLPModels.jtprod_residual(nls, [2.0], F) == [sum(J .* F)]
+  @test Matrix(NLPModels.hess_residual(nls, [2.0], F)) == fill(sum(H .* F), 1, 1)
+  for i in eachindex(H)
+    @test NLPModels.hprod_residual(nls, [2.0], i, [3.0]) == [3H[i]]
+  end
+  @test NLPModels.obj(nls, [2.0]) == sum(abs2, F) / 2
+  @test NLPModels.grad(nls, [2.0]) == [sum(J .* F)]
+  @test NLPModels.hprod(nls, [2.0], [1.0]) == [sum(J .^ 2 + F .* H)]
+end
+
 @testset "Quadratic rows in the backend evaluator" begin
   for legacy in (false, true), least_squares in (false, true)
     src = JuMP.Model()
@@ -159,9 +188,12 @@ end
       JuMP.@constraint(src, sin(x) <= 0)
     end
     if least_squares
-      F = legacy ? JuMP.@NLexpression(src, x^2) : x
-      nlp = NLPModelsJuMP.MathOptNLSModel(src, [F])
-      objective_hessian = legacy ? 24.0 : 1.0
+      if legacy
+        @test_throws MOI.UnsupportedAttribute{MOI.NLPBlock} NLPModelsJuMP.MathOptNLSModel(src, [x])
+        continue
+      end
+      nlp = NLPModelsJuMP.MathOptNLSModel(src, [x^2])
+      objective_hessian = 24.0
     else
       if legacy
         JuMP.@NLobjective(src, Min, x^3)
@@ -242,7 +274,7 @@ end
 
   JuMP.@NLconstraint(src, sin(x) <= 0)
   @test_throws "legacy NLPBlock" NLPModelsJuMP.MathOptNLPModel(src)
-  @test_throws "legacy NLPBlock" NLPModelsJuMP.MathOptNLSModel(src, [x])
+  @test_throws MOI.UnsupportedAttribute{MOI.NLPBlock} NLPModelsJuMP.MathOptNLSModel(src, [x])
 end
 
 struct LegacyObjective <: MOI.AbstractNLPEvaluator end

@@ -7,9 +7,9 @@ function nlsnohesspb()
   x₀ = [1.0, 0.1, 0.2, -0.5, 1.0]
   @variable(nls, x[i = 1:n], start = x₀[i])
 
-  register(nls, :g, n, g, autodiff = true)
+  @operator(nls, op_g, n, g)
 
-  @NLexpression(nls, res[i in 1:n], g(x...))
+  @expression(nls, res[i in 1:n], op_g(x...))
 
   return MathOptNLSModel(nls, res, hessian = false, name = "nlsnohesspb")
 end
