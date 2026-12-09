@@ -94,6 +94,7 @@ end
   @test NLPModels.grad(nlp, [1.0]) == [1.0]
 
   JuMP.@NLobjective(src, Min, x^3)
+  @test MOI.NLPBlock() ∉ MOI.get(JuMP.backend(src), MOI.ListOfModelAttributesSet())
   @test !MOI.supports(NLPModelsJuMP.Optimizer(), MOI.NLPBlock())
   @test_throws MOI.UnsupportedAttribute{MOI.NLPBlock} NLPModelsJuMP.MathOptNLPModel(src; backend)
   @test_throws MOI.UnsupportedAttribute{MOI.NLPBlock} NLPModelsJuMP.MathOptNLSModel(src, [x])
@@ -116,10 +117,17 @@ end
   @test NLPModels.obj(nlp, [2.0]) == 4.0
   @test NLPModels.grad(nlp, [2.0]) == [4.0]
   @test NLPModels.hprod(nlp, [2.0], [1.0]) == [-12.0]
+  nls = NLPModelsJuMP.MathOptNLSModel(model, [sin(x)]; backend = MOI.Nonlinear.SymbolicMode())
+  @test NLPModels.obj(nls, [2.0]) ≈ sin(2.0)^2 / 2
   JuMP.set_objective_sense(model, MOI.FEASIBILITY_SENSE)
   feas = NLPModelsJuMP.MathOptNLPModel(model; backend)
   @test NLPModels.obj(feas, [2.0]) == 0.0
   @test NLPModels.grad(feas, [2.0]) == [0.0]
+  # MOI allows setting an objective function while the sense is still feasibility.
+  JuMP.set_objective_function(model, sin(x))
+  feas = NLPModelsJuMP.MathOptNLPModel(model; backend)
+  @test feas.meta.islp
+  @test NLPModels.obj(feas, [2.0]) == 0.0
 end
 
 @testset "Backend derivative capabilities" begin

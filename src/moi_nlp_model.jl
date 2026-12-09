@@ -36,18 +36,32 @@ function nlp_model(
   dest = MOI.Nonlinear.model(backend),
   objective = nothing,
 )
-  attrs = MOI.get(moimodel, MOI.ListOfModelAttributesSet())
-  if MOI.NLPBlock() in attrs
-    throw(MOI.UnsupportedAttribute(MOI.NLPBlock(), "Use scalar nonlinear functions instead."))
+  # The NLS constructor supplies its own objective. Ignore inactive feasibility objectives too.
+  keep(::MOI.ObjectiveFunction) =
+    isnothing(objective) && MOI.get(moimodel, MOI.ObjectiveSense()) != MOI.FEASIBILITY_SENSE
+  function keep((F, S)::Tuple{Type, Type})
+    if (F, S) == (VI, MOI.Parameter{Float64})
+      throw(MOI.UnsupportedConstraint{F, S}())
+    end
+    return !_linear_rows(F, S) && !_quadratic_rows(F, S)
   end
-  sense = MOI.get(moimodel, MOI.ObjectiveSense())
-  if !isnothing(objective)
+  keep(::Any) = true
+  filtered = MOI.Utilities.ModelFilter(keep, moimodel)
+  index_map = MOI.copy_to(dest, filtered)
+  _copy_quadratic_constraints!(dest, moimodel, index_map)
+  if isnothing(objective)
+    sense = MOI.get(dest, MOI.ObjectiveSense())
+    attrs = MOI.get(filtered, MOI.ListOfModelAttributesSet())
+    i = findfirst(attr -> attr isa MOI.ObjectiveFunction, attrs)
+    objective_type = isnothing(i) ? Nothing : MOI.attribute_value_type(attrs[i])
+  else
     sense = MOI.MIN_SENSE
-  elseif sense != MOI.FEASIBILITY_SENSE && any(attr -> attr isa MOI.ObjectiveFunction, attrs)
-    F = MOI.get(moimodel, MOI.ObjectiveFunctionType())
-    objective = MOI.get(moimodel, MOI.ObjectiveFunction{F}())
+    f = MOI.Utilities.map_indices(index_map, objective)
+    MOI.set(dest, MOI.ObjectiveFunction{typeof(f)}(), f)
+    objective_type = typeof(f)
   end
-  index_map = _copy_to_backend!(dest, moimodel, objective)
+  # NLPModelMeta stores the original sense. The evaluator returns the objective as written.
+  MOI.set(dest, MOI.ObjectiveSense(), MOI.MIN_SENSE)
   bounds = MOI.Utilities.variable_bounds(dest)
   nvar = length(bounds.lower)
   x0 = zeros(nvar)
@@ -66,7 +80,7 @@ function nlp_model(
     evaluator,
     MOI.Utilities.constraint_bounds(dest);
     hessian,
-    has_objective = !isnothing(objective),
+    has_objective = objective_type !== Nothing,
   )
   ncon = nlin + nlcon.nnln
   features = MOI.features_available(evaluator)
@@ -85,7 +99,7 @@ function nlp_model(
     lin_nnzj = lincon.nnzj,
     nln_nnzj = nlcon.nnzj,
     minimize = sense != MOI.MAX_SENSE,
-    islp = objective isa Union{Nothing, VI, SAF} && nlin == ncon,
+    islp = objective_type <: Union{Nothing, VI, SAF} && nlin == ncon,
     name = name,
     jprod_available = jac_products,
     jtprod_available = jac_products,

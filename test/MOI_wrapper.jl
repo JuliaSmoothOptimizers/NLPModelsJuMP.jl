@@ -45,10 +45,6 @@ function test_runtests()
       r"test_solve_TerminationStatus_DUAL_INFEASIBLE$",
       # Require hessian = false in the constructor of MathOptNLPModel
       r"test_nonlinear_expression_multivariate_function$",
-      # FIXME We should look over all attributes set and error
-      #       for unknown ones instead of just getting the ones we know we support
-      #       and ignoring the rest
-      r"test_model_copy_to_UnsupportedAttribute$",
       # FIXME investigate
       r"test_modification_transform_singlevariable_lessthan$",
       r"test_modification_set_singlevariable_lessthan$",
