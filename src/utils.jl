@@ -246,7 +246,7 @@ function _copy_to_backend((F, S)::Tuple{Type, Type})
   return !_linear_rows(F, S) && !_quadratic_rows(F, S)
 end
 
-function _nlp_block(src, backend, index_map)
+function _nlp_block(src, backend, index_map; objective = nothing)
   types = MOI.get(src, MOI.ListOfConstraintTypesPresent())
   if (VI, MOI.Parameter{Float64}) in types
     throw(MOI.UnsupportedConstraint{VI, MOI.Parameter{Float64}}())
@@ -274,10 +274,17 @@ function _nlp_block(src, backend, index_map)
   elseif has_oracles && !MOI.supports_constraint(dest, MOI.VectorOfVariables, ORACLE)
     dest = MOI.Nonlinear.ModelWithOracles(dest)
   end
-  dest_map = MOI.copy_to(dest, MOI.Utilities.ModelFilter(_copy_to_backend, src))
+  keep(attr) = _copy_to_backend(attr) && (isnothing(objective) || !(attr isa MOI.ObjectiveFunction))
+  dest_map = MOI.copy_to(dest, MOI.Utilities.ModelFilter(keep, src))
   # NLPModelMeta stores the sense. Its evaluator must return the original objective.
   if MOI.get(dest, MOI.ObjectiveSense()) == MOI.MAX_SENSE
     MOI.set(dest, MOI.ObjectiveSense(), MOI.MIN_SENSE)
+  end
+  if !isnothing(objective) && (isnothing(legacy) || !legacy.has_objective)
+    f = MOI.Utilities.map_indices(dest_map, objective)
+    MOI.set(dest, MOI.ObjectiveSense(), MOI.MIN_SENSE)
+    MOI.set(dest, MOI.ObjectiveFunction{typeof(f)}(), f)
+    has_objective = true
   end
   for (F, S) in types
     if _linear_rows(F, S)
@@ -305,7 +312,11 @@ function _nlp_block(src, backend, index_map)
       dest.objective_sink = MOI.Nonlinear._INNER
     end
     evaluator = _legacy_evaluator(dest, legacy, backend)
-    block = MOI.NLPBlockData(_constraint_bounds(dest, legacy), evaluator, legacy.has_objective)
+    block = MOI.NLPBlockData(
+      _constraint_bounds(dest, legacy),
+      evaluator,
+      legacy.has_objective || has_objective,
+    )
   end
   return block, lvar, uvar
 end
@@ -319,15 +330,19 @@ Returns:
 - nlcon: NonLinearStructure containing Jacobian and Hessian structures
 """
 function parser_NL(nlp_data; hessian::Bool = true)
-  nnln = length(nlp_data.constraint_bounds)
-  nl_lcon = Float64[bounds.lower for bounds in nlp_data.constraint_bounds]
-  nl_ucon = Float64[bounds.upper for bounds in nlp_data.constraint_bounds]
+  bounds = MOI.Utilities.Hyperrectangle(
+    Float64[b.lower for b in nlp_data.constraint_bounds],
+    Float64[b.upper for b in nlp_data.constraint_bounds],
+  )
+  return parser_NL(nlp_data.evaluator, bounds; hessian, has_objective = nlp_data.has_objective)
+end
 
-  eval = nlp_data.evaluator
+function parser_NL(eval, bounds; hessian, has_objective)
+  nnln = length(bounds.lower)
   features = MOI.features_available(eval)
   has_hessian = hessian && :Hess in features
   init_feat = Symbol[]
-  if nlp_data.has_objective
+  if has_objective
     push!(init_feat, :Grad)
   end
   if nnln > 0
@@ -354,8 +369,17 @@ function parser_NL(nlp_data; hessian::Bool = true)
   hess_rows = [max(i, j) for (i, j) in hess]
   hess_cols = [min(i, j) for (i, j) in hess]
   nnzh = length(hess)
-  nlcon =
-    NonLinearStructure(nnln, nl_lcon, nl_ucon, jac_rows, jac_cols, nnzj, hess_rows, hess_cols, nnzh)
+  nlcon = NonLinearStructure(
+    nnln,
+    bounds.lower,
+    bounds.upper,
+    jac_rows,
+    jac_cols,
+    nnzj,
+    hess_rows,
+    hess_cols,
+    nnzh,
+  )
 
   return nlcon
 end

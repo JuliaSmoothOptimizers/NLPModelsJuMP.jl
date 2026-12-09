@@ -94,6 +94,23 @@ MOI.Nonlinear.model(backend::LegacyBackend) = backend.model
   @test_throws "both the legacy" NLPModelsJuMP.MathOptNLPModel(src; backend)
 end
 
+@testset "Unconstrained objective and sense" begin
+  model = JuMP.Model()
+  x = JuMP.@variable(model)
+  JuMP.@objective(model, Max, 5 - (x - 3)^4)
+  backend = CustomAD()
+  nlp = NLPModelsJuMP.MathOptNLPModel(model; backend)
+  @test length(backend.models) == 1
+  @test !nlp.meta.minimize
+  @test NLPModels.obj(nlp, [2.0]) == 4.0
+  @test NLPModels.grad(nlp, [2.0]) == [4.0]
+  @test NLPModels.hprod(nlp, [2.0], [1.0]) == [-12.0]
+  JuMP.set_objective_sense(model, MOI.FEASIBILITY_SENSE)
+  feas = NLPModelsJuMP.MathOptNLPModel(model; backend)
+  @test NLPModels.obj(feas, [2.0]) == 0.0
+  @test NLPModels.grad(feas, [2.0]) == [0.0]
+end
+
 @testset "Backend derivative capabilities" begin
   src = JuMP.Model()
   x = JuMP.@variable(src)
