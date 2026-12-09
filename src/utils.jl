@@ -137,11 +137,10 @@ function _jump_backend(model::JuMP.Model)
   return JuMP.backend(model)
 end
 
-function _backend_model(src, backend, objective)
+function _copy_to_backend!(dest, src, objective)
   if (VI, MOI.Parameter{Float64}) in MOI.get(src, MOI.ListOfConstraintTypesPresent())
     throw(MOI.UnsupportedConstraint{VI, MOI.Parameter{Float64}}())
   end
-  dest = MOI.Nonlinear.model(backend)
   index_map = MOI.copy_to(dest, MOI.Utilities.ModelFilter(_copy_to_backend, src))
   for (F, S) in MOI.get(src, MOI.ListOfConstraintTypesPresent())
     if !_quadratic_rows(F, S)
@@ -159,7 +158,7 @@ function _backend_model(src, backend, objective)
     f = MOI.Utilities.map_indices(index_map, objective)
     MOI.set(dest, MOI.ObjectiveFunction{typeof(f)}(), f)
   end
-  return dest, index_map
+  return index_map
 end
 
 function parser_NL(eval, bounds; hessian, has_objective)

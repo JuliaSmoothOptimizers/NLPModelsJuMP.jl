@@ -33,6 +33,7 @@ function nlp_model(
   hessian::Bool = true,
   name::String = "Generic",
   backend = MOI.Nonlinear.SparseReverseMode(),
+  dest = MOI.Nonlinear.model(backend),
   objective = nothing,
 )
   attrs = MOI.get(moimodel, MOI.ListOfModelAttributesSet())
@@ -46,7 +47,7 @@ function nlp_model(
     F = MOI.get(moimodel, MOI.ObjectiveFunctionType())
     objective = MOI.get(moimodel, MOI.ObjectiveFunction{F}())
   end
-  dest, index_map = _backend_model(moimodel, backend, objective)
+  index_map = _copy_to_backend!(dest, moimodel, objective)
   bounds = MOI.Utilities.variable_bounds(dest)
   nvar = length(bounds.lower)
   x0 = zeros(nvar)
