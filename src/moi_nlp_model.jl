@@ -20,22 +20,19 @@ Linear constraint rows come first, followed by the rows in the backend model’s
 
 `hessian` should be set to `false` for multivariate user-defined functions registered without hessian.
 """
-function MathOptNLPModel(jmodel::JuMP.Model; kws...)
-  return MathOptNLPModel(_jump_backend(jmodel); kws...)
-end
-
-function MathOptNLPModel(moimodel::MOI.ModelLike; kws...)
-  return nlp_model(moimodel; kws...)[1]
+function MathOptNLPModel(model::Union{JuMP.Model, MOI.ModelLike}; kws...)
+  return nlp_model(model; kws...)[1]
 end
 
 function nlp_model(
-  moimodel::MOI.ModelLike;
+  model::Union{JuMP.Model, MOI.ModelLike};
   hessian::Bool = true,
   name::String = "Generic",
   backend = MOI.Nonlinear.SparseReverseMode(),
   dest = MOI.Nonlinear.model(backend),
   objective = nothing,
 )
+  moimodel = model isa JuMP.Model ? JuMP.backend(model) : model
   # The NLS constructor supplies its own objective. Ignore inactive feasibility objectives too.
   keep(::MOI.ObjectiveFunction) =
     isnothing(objective) && MOI.get(moimodel, MOI.ObjectiveSense()) != MOI.FEASIBILITY_SENSE
@@ -46,13 +43,12 @@ function nlp_model(
     return !_linear_rows(F, S) && !_quadratic_rows(F, S)
   end
   keep(::Any) = true
-  filtered = MOI.Utilities.ModelFilter(keep, moimodel)
-  index_map = MOI.copy_to(dest, filtered)
+  index_map = MOI.copy_to(_FilteredCopy(dest, keep), model)
   _copy_quadratic_constraints!(dest, moimodel, index_map)
   if isnothing(objective)
     sense = MOI.get(dest, MOI.ObjectiveSense())
-    attrs = MOI.get(filtered, MOI.ListOfModelAttributesSet())
-    i = findfirst(attr -> attr isa MOI.ObjectiveFunction, attrs)
+    attrs = MOI.get(moimodel, MOI.ListOfModelAttributesSet())
+    i = findfirst(attr -> attr isa MOI.ObjectiveFunction && keep(attr), attrs)
     objective_type = isnothing(i) ? Nothing : MOI.attribute_value_type(attrs[i])
   else
     sense = MOI.MIN_SENSE

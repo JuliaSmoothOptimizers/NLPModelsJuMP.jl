@@ -122,13 +122,14 @@ end
 _linear_rows(F, S) = (F == SAF && S <: ALS) || (F == VAF && S <: VLS)
 _quadratic_rows(F, S) = (F == SQF && S <: ALS) || (F == VQF && S <: VLS)
 
-function _jump_backend(model::JuMP.Model)
-  # JuMP stores legacy expressions outside its MOI backend until optimize! or copy_to.
-  legacy = JuMP.nonlinear_model(model)
-  if !isnothing(legacy) && !MOI.is_empty(legacy)
-    throw(MOI.UnsupportedAttribute(MOI.NLPBlock(), "Use @objective, @constraint, and @expression."))
-  end
-  return JuMP.backend(model)
+# JuMP materializes legacy nonlinear data in copy_to. Apply the source filter after that step.
+struct _FilteredCopy{M, F} <: MOI.ModelLike
+  model::M
+  filter::F
+end
+
+function MOI.copy_to(dest::_FilteredCopy, src::MOI.ModelLike)
+  return MOI.copy_to(dest.model, MOI.Utilities.ModelFilter(dest.filter, src))
 end
 
 function _copy_quadratic_constraints!(dest, src, index_map)

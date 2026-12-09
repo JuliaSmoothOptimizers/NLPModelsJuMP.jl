@@ -50,19 +50,18 @@ function MathOptNLSModel(
   name::String = "Generic",
   backend = MOI.Nonlinear.SparseReverseMode(),
 )
-  src = _jump_backend(model)
   residuals = Union{Float64, JuMP.AbstractJuMPScalar}[]
   _collect_residuals!(residuals, model, F)
   sort!(residuals; by = !_is_linear)
   nlin = count(_is_linear, residuals)
   obj = JuMP.@expression(model, 0.5 * sum(r^2 for r in residuals))
   objective = obj isa Real ? convert(SAF, Float64(obj)) : JuMP.moi_function(obj)
-  nlp, _ = nlp_model(src; hessian, name, backend, objective)
+  nlp, _ = nlp_model(model; hessian, name, backend, objective)
 
   dest = MOI.Nonlinear.model(backend)
   # Residuals share the source variables and registered operators.
   keep(attr) = attr isa MOI.UserDefinedFunction || !(attr isa Union{Tuple, MOI.AnyAttribute})
-  index_map = MOI.copy_to(dest, MOI.Utilities.ModelFilter(keep, src))
+  index_map = MOI.copy_to(_FilteredCopy(dest, keep), model)
   indices = map(residuals) do r
     f = r isa Real ? r : JuMP.moi_function(r)
     if _is_linear(r)

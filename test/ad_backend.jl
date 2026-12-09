@@ -97,13 +97,18 @@ end
   @test MOI.NLPBlock() ∉ MOI.get(JuMP.backend(src), MOI.ListOfModelAttributesSet())
   @test !MOI.supports(NLPModelsJuMP.Optimizer(), MOI.NLPBlock())
   @test_throws MOI.UnsupportedAttribute{MOI.NLPBlock} NLPModelsJuMP.MathOptNLPModel(src; backend)
-  @test_throws MOI.UnsupportedAttribute{MOI.NLPBlock} NLPModelsJuMP.MathOptNLSModel(src, [x])
-  data = MOI.NLPBlockData(JuMP.NLPEvaluator(src))
-  MOI.set(JuMP.backend(src), MOI.NLPBlock(), data)
+  @test MOI.get(JuMP.backend(src), MOI.NLPBlock()).has_objective
   @test_throws MOI.UnsupportedAttribute{MOI.NLPBlock} NLPModelsJuMP.MathOptNLPModel(
     JuMP.backend(src);
     backend,
   )
+
+  direct = JuMP.direct_model(MOI.Utilities.UniversalFallback(MOI.Utilities.Model{Float64}()))
+  y = JuMP.@variable(direct)
+  JuMP.@NLconstraint(direct, sin(y) >= 0)
+  @test MOI.NLPBlock() ∉ MOI.get(JuMP.backend(direct), MOI.ListOfModelAttributesSet())
+  @test_throws MOI.UnsupportedAttribute{MOI.NLPBlock} NLPModelsJuMP.MathOptNLSModel(direct, [y])
+  @test length(MOI.get(JuMP.backend(direct), MOI.NLPBlock()).constraint_bounds) == 1
 end
 
 @testset "Unconstrained objective and sense" begin
