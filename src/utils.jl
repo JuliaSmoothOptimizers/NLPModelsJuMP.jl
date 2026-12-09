@@ -11,8 +11,6 @@ const VAF = MOI.VectorAffineFunction{Float64}
 const SQF = MOI.ScalarQuadraticFunction{Float64}
 const VQF = MOI.VectorQuadraticFunction{Float64}
 const SNF = MOI.ScalarNonlinearFunction
-const ORACLE = MOI.VectorNonlinearOracle{Float64}
-const LinQuad = Union{VI, SAF, SQF}
 const ALS = Union{
   MOI.EqualTo{Float64},
   MOI.GreaterThan{Float64},
@@ -124,107 +122,44 @@ end
 _linear_rows(F, S) = (F == SAF && S <: ALS) || (F == VAF && S <: VLS)
 _quadratic_rows(F, S) = (F == SQF && S <: ALS) || (F == VQF && S <: VLS)
 
-# Linear rows and objectives are parsed separately and quadratic rows are added
-# by `_add_quadratic_constraint`.
+# NLPModels exposes linear rows separately and moves quadratic constants into the bounds.
 _copy_to_backend(::Any) = true
 _copy_to_backend(::MOI.AbstractVariableAttribute) = false
 _copy_to_backend(::MOI.AbstractConstraintAttribute) = false
-function _copy_to_backend(attr::MOI.AbstractModelAttribute)
-  return attr isa Union{MOI.UserDefinedFunction, MOI.ObjectiveSense, MOI.ObjectiveFunction{SNF}}
-end
-function _copy_to_backend((F, S)::Tuple{Type, Type})
-  return !_linear_rows(F, S) && !_quadratic_rows(F, S)
+_copy_to_backend(::Union{MOI.Name, MOI.ObjectiveFunction, MOI.ObjectiveSense}) = false
+_copy_to_backend((F, S)::Tuple{Type, Type}) = !_linear_rows(F, S) && !_quadratic_rows(F, S)
+
+function _jump_backend(model::JuMP.Model)
+  legacy = JuMP.nonlinear_model(model)
+  if !isnothing(legacy) && !MOI.is_empty(legacy)
+    throw(MOI.UnsupportedAttribute(MOI.NLPBlock(), "Use @objective, @constraint, and @expression."))
+  end
+  return JuMP.backend(model)
 end
 
-function _nlp_block(src, backend, index_map; objective = nothing)
-  types = MOI.get(src, MOI.ListOfConstraintTypesPresent())
-  if (VI, MOI.Parameter{Float64}) in types
+function _backend_model(src, backend, objective)
+  if (VI, MOI.Parameter{Float64}) in MOI.get(src, MOI.ListOfConstraintTypesPresent())
     throw(MOI.UnsupportedConstraint{VI, MOI.Parameter{Float64}}())
   end
-  has_objective = MOI.get(src, MOI.ObjectiveFunctionType()) <: SNF
-  legacy = MOI.get(src, MOI.NLPBlock())
-  has_oracles = (MOI.VectorOfVariables, ORACLE) in types
   dest = MOI.Nonlinear.model(backend)
-  if !isnothing(legacy)
-    if has_oracles
-      error("VectorNonlinearOracle constraints cannot be combined with a legacy NLPBlock.")
-    end
-    has_operators =
-      any(attr -> attr isa MOI.UserDefinedFunction, MOI.get(src, MOI.ListOfModelAttributesSet()))
-    if has_objective || has_operators || any(t -> first(t) == SNF, types)
-      error(
-        "Cannot optimize a model which contains the features from " *
-        "both the legacy (macros beginning with `@NL`) and new " *
-        "(`NonlinearExpr`) nonlinear interfaces. You must use one or " *
-        "the other.",
-      )
-    end
-    # The legacy NLPBlock path requires the built-in outer quadratic layer.
-    @assert dest isa MOI.Nonlinear.ModelWithQuad
-  elseif has_oracles && !MOI.supports_constraint(dest, MOI.VectorOfVariables, ORACLE)
-    dest = MOI.Nonlinear.ModelWithOracles(dest)
-  end
-  keep(attr) = _copy_to_backend(attr) && (isnothing(objective) || !(attr isa MOI.ObjectiveFunction))
-  dest_map = MOI.copy_to(dest, MOI.Utilities.ModelFilter(keep, src))
-  # NLPModelMeta stores the sense. Its evaluator must return the original objective.
-  if MOI.get(dest, MOI.ObjectiveSense()) == MOI.MAX_SENSE
-    MOI.set(dest, MOI.ObjectiveSense(), MOI.MIN_SENSE)
-  end
-  if !isnothing(objective) && (isnothing(legacy) || !legacy.has_objective)
-    f = MOI.Utilities.map_indices(dest_map, objective)
-    MOI.set(dest, MOI.ObjectiveSense(), MOI.MIN_SENSE)
-    MOI.set(dest, MOI.ObjectiveFunction{typeof(f)}(), f)
-    has_objective = true
-  end
-  for (F, S) in types
-    if _linear_rows(F, S)
+  index_map = MOI.copy_to(dest, MOI.Utilities.ModelFilter(_copy_to_backend, src))
+  for (F, S) in MOI.get(src, MOI.ListOfConstraintTypesPresent())
+    if !_quadratic_rows(F, S)
       continue
     end
     for (i, ci) in enumerate(MOI.get(src, MOI.ListOfConstraintIndices{F, S}()))
-      if _quadratic_rows(F, S)
-        f = MOI.Utilities.map_indices(dest_map, MOI.get(src, MOI.ConstraintFunction(), ci))
-        result = _add_quadratic_constraint(dest, f, MOI.get(src, MOI.ConstraintSet(), ci))
-        index_map[ci] = result isa typeof(ci) ? result : MOI.ConstraintIndex{F, S}(i)
-      else
-        index_map[ci] = dest_map[ci]
-      end
+      f = MOI.Utilities.map_indices(index_map, MOI.get(src, MOI.ConstraintFunction(), ci))
+      result = _add_quadratic_constraint(dest, f, MOI.get(src, MOI.ConstraintSet(), ci))
+      index_map[ci] = result isa typeof(ci) ? result : MOI.ConstraintIndex{F, S}(i)
     end
   end
-  vars = [dest_map[x] for x in MOI.get(src, MOI.ListOfVariableIndices())]
-  bounds = MOI.Utilities.variable_bounds(dest)
-  columns = [x.value for x in vars]
-  lvar, uvar = bounds.lower[columns], bounds.upper[columns]
-  if isnothing(legacy)
-    evaluator = MOI.Nonlinear.Evaluator(dest, backend, vars)
-    block = MOI.NLPBlockData(_constraint_bounds(dest, nothing), evaluator, has_objective)
-  else
-    if legacy.has_objective
-      dest.objective_sink = MOI.Nonlinear._INNER
-    end
-    evaluator = _legacy_evaluator(dest, legacy, backend)
-    block = MOI.NLPBlockData(
-      _constraint_bounds(dest, legacy),
-      evaluator,
-      legacy.has_objective || has_objective,
-    )
+  # NLPModelMeta stores the sense. Evaluate the objective as written, including for maximization.
+  MOI.set(dest, MOI.ObjectiveSense(), MOI.MIN_SENSE)
+  if !isnothing(objective)
+    f = MOI.Utilities.map_indices(index_map, objective)
+    MOI.set(dest, MOI.ObjectiveFunction{typeof(f)}(), f)
   end
-  return block, lvar, uvar
-end
-
-"""
-    parser_NL(nlp_data; hessian)
-
-Parse nonlinear constraints of an `nlp_data`.
-
-Returns:
-- nlcon: NonLinearStructure containing Jacobian and Hessian structures
-"""
-function parser_NL(nlp_data; hessian::Bool = true)
-  bounds = MOI.Utilities.Hyperrectangle(
-    Float64[b.lower for b in nlp_data.constraint_bounds],
-    Float64[b.upper for b in nlp_data.constraint_bounds],
-  )
-  return parser_NL(nlp_data.evaluator, bounds; hessian, has_objective = nlp_data.has_objective)
+  return dest, index_map
 end
 
 function parser_NL(eval, bounds; hessian, has_objective)
@@ -272,58 +207,4 @@ function parser_NL(eval, bounds; hessian, has_objective)
   )
 
   return nlcon
-end
-
-"""
-    parser_variables(model)
-
-Parse variables informations of a `MOI.ModelLike`.
-"""
-function parser_variables(model::MOI.ModelLike)
-  vars = MOI.get(model, MOI.ListOfVariableIndices())
-  nvar = length(vars)
-  # Initial solution
-  x0 = zeros(nvar)
-  has_start = MOI.VariablePrimalStart() in MOI.get(model, MOI.ListOfVariableAttributesSet())
-
-  index_map = MOI.Utilities.IndexMap()
-  for (i, vi) in enumerate(vars)
-    index_map[vi] = MOI.VariableIndex(i)
-  end
-
-  for (i, vi) in enumerate(vars)
-    if has_start
-      val = MOI.get(model, MOI.VariablePrimalStart(), vi)
-      if val !== nothing
-        x0[i] = val
-      end
-    end
-  end
-
-  return index_map, nvar, x0
-end
-
-function _jump_backend(model::JuMP.Model)
-  legacy = JuMP.nonlinear_model(model)
-  if !isnothing(legacy) && !MOI.is_empty(legacy)
-    throw(MOI.UnsupportedAttribute(MOI.NLPBlock(), "Use @objective, @constraint, and @expression."))
-  end
-  return JuMP.backend(model)
-end
-
-function _nlp_sync!(model::JuMP.Model)
-  # With the old `@NL...` macros, the nlp model of the backend is not kept in
-  # sync, so re-set it here as in `JuMP.optimize!`
-  # If only the new nonlinear interface using `@constraint` and `@objective` is
-  # used, `nlp` is `nothing` and we don't have to do anything
-  nlp = JuMP.nonlinear_model(model)
-  if !isnothing(nlp)
-    evaluator = MOI.Nonlinear.Evaluator(
-      # `force = true` is needed if there is not NL objective or constraint
-      nlp,
-      MOI.Nonlinear.SparseReverseMode(),
-      JuMP.index.(JuMP.all_variables(model)),
-    )
-    MOI.set(model, MOI.NLPBlock(), MOI.NLPBlockData(evaluator))
-  end
 end

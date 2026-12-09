@@ -13,7 +13,8 @@ end
 
 CustomAD() = CustomAD(MOI.Nonlinear.Model[])
 
-MOI.Nonlinear.model(::CustomAD) = MOI.Nonlinear.ModelWithQuad(MOI.Nonlinear.Model())
+MOI.Nonlinear.model(::CustomAD) =
+  MOI.Nonlinear.ModelWithOracles(MOI.Nonlinear.ModelWithQuad(MOI.Nonlinear.Model()))
 
 function MOI.Nonlinear.Evaluator(
   model::MOI.Nonlinear.Model,
@@ -66,11 +67,6 @@ end
   @test MOI.get(opt, attr) === backend
 end
 
-struct LegacyBackend{M} <: MOI.Nonlinear.AbstractAutomaticDifferentiation
-  model::M
-end
-MOI.Nonlinear.model(backend::LegacyBackend) = backend.model
-
 @testset "Direct construction and legacy NLP blocks" begin
   src = JuMP.Model()
   x = JuMP.@variable(src)
@@ -81,17 +77,15 @@ MOI.Nonlinear.model(backend::LegacyBackend) = backend.model
   @test NLPModels.grad(nlp, [1.0]) == [1.0]
 
   JuMP.@NLobjective(src, Min, x^3)
-  nlp = NLPModelsJuMP.MathOptNLPModel(src; backend)
-  @test length(backend.models) == 1
-  @test NLPModels.grad(nlp, [2.0]) == [12.0]
-  unlayered = LegacyBackend(MOI.Nonlinear.Model())
-  @test_throws AssertionError NLPModelsJuMP.MathOptNLPModel(src; backend = unlayered)
-  JuMP.@constraint(src, x^2 >= 1)
-  @test_throws AssertionError NLPModelsJuMP.MathOptNLPModel(src; backend = unlayered)
-  layered = LegacyBackend(MOI.Nonlinear.model(MOI.Nonlinear.SparseReverseMode()))
-  @test NLPModelsJuMP.MathOptNLPModel(src; backend = layered).eval.model === layered.model
-  JuMP.@constraint(src, exp(x) >= 1)
-  @test_throws "both the legacy" NLPModelsJuMP.MathOptNLPModel(src; backend)
+  @test !MOI.supports(NLPModelsJuMP.Optimizer(), MOI.NLPBlock())
+  @test_throws MOI.UnsupportedAttribute{MOI.NLPBlock} NLPModelsJuMP.MathOptNLPModel(src; backend)
+  @test_throws MOI.UnsupportedAttribute{MOI.NLPBlock} NLPModelsJuMP.MathOptNLSModel(src, [x])
+  data = MOI.NLPBlockData(JuMP.NLPEvaluator(src))
+  MOI.set(JuMP.backend(src), MOI.NLPBlock(), data)
+  @test_throws MOI.UnsupportedAttribute{MOI.NLPBlock} NLPModelsJuMP.MathOptNLPModel(
+    JuMP.backend(src);
+    backend,
+  )
 end
 
 @testset "Unconstrained objective and sense" begin
@@ -165,41 +159,28 @@ end
 end
 
 @testset "Quadratic rows in the backend evaluator" begin
-  for legacy in (false, true), least_squares in (false, true)
+  for least_squares in (false, true)
     src = JuMP.Model()
     x, y = JuMP.@variable(src, [1:2])
     JuMP.@constraint(src, x + y == 5)
     JuMP.@constraint(src, [x * y + 3, x^2 - 4] in MOI.Nonnegatives(2))
-    if legacy
-      JuMP.@NLconstraint(src, -1 <= y^2 <= 1)
-      JuMP.@NLconstraint(src, sin(x) <= 0)
-    else
-      oracle = MOI.VectorNonlinearOracle(;
-        dimension = 1,
-        l = [-1.0],
-        u = [1.0],
-        eval_f = (ret, u) -> (ret[1] = u[1]^2),
-        jacobian_structure = [(1, 1)],
-        eval_jacobian = (ret, u) -> (ret[1] = 2u[1]),
-        hessian_lagrangian_structure = [(1, 1)],
-        eval_hessian_lagrangian = (ret, u, μ) -> (ret[1] = 2μ[1]),
-      )
-      JuMP.@constraint(src, [y] in oracle)
-      JuMP.@constraint(src, sin(x) <= 0)
-    end
+    oracle = MOI.VectorNonlinearOracle(;
+      dimension = 1,
+      l = [-1.0],
+      u = [1.0],
+      eval_f = (ret, u) -> (ret[1] = u[1]^2),
+      jacobian_structure = [(1, 1)],
+      eval_jacobian = (ret, u) -> (ret[1] = 2u[1]),
+      hessian_lagrangian_structure = [(1, 1)],
+      eval_hessian_lagrangian = (ret, u, μ) -> (ret[1] = 2μ[1]),
+    )
+    JuMP.@constraint(src, [y] in oracle)
+    JuMP.@constraint(src, sin(x) <= 0)
     if least_squares
-      if legacy
-        @test_throws MOI.UnsupportedAttribute{MOI.NLPBlock} NLPModelsJuMP.MathOptNLSModel(src, [x])
-        continue
-      end
       nlp = NLPModelsJuMP.MathOptNLSModel(src, [x^2])
       objective_hessian = 24.0
     else
-      if legacy
-        JuMP.@NLobjective(src, Min, x^3)
-      else
-        JuMP.@objective(src, Min, x^3)
-      end
+      JuMP.@objective(src, Min, x^3)
       nlp = NLPModelsJuMP.MathOptNLPModel(src)
       @test length(nlp.eval.model) == 2
       objective_hessian = 12.0
@@ -271,41 +252,9 @@ end
     @test !nlp.meta.hess_available
     @test !nlp.meta.hprod_available
   end
-
-  JuMP.@NLconstraint(src, sin(x) <= 0)
-  @test_throws "legacy NLPBlock" NLPModelsJuMP.MathOptNLPModel(src)
-  @test_throws MOI.UnsupportedAttribute{MOI.NLPBlock} NLPModelsJuMP.MathOptNLSModel(src, [x])
 end
 
-struct LegacyObjective <: MOI.AbstractNLPEvaluator end
-MOI.features_available(::LegacyObjective) = [:Grad, :Hess, :HessVec]
-function MOI.initialize(d::LegacyObjective, features)
-  @test issubset(features, MOI.features_available(d))
-end
-MOI.eval_objective(::LegacyObjective, x) = x[1]^3
-MOI.eval_objective_gradient(::LegacyObjective, g, x) = (g[1] = 3x[1]^2)
-MOI.hessian_lagrangian_structure(::LegacyObjective) = [(1, 1)]
-MOI.eval_hessian_lagrangian(::LegacyObjective, H, x, σ, μ) = (H[1] = 6σ * x[1])
-MOI.eval_hessian_lagrangian_product(::LegacyObjective, Hv, x, v, σ, μ) = (Hv[1] = 6σ * x[1] * v[1])
-
-@testset "Quadratic row with a legacy objective-only evaluator" begin
-  src = JuMP.Model()
-  x = JuMP.@variable(src)
-  JuMP.@constraint(src, x^2 >= 1)
-  MOI.set(JuMP.backend(src), MOI.NLPBlock(), MOI.NLPBlockData([], LegacyObjective(), true))
-  nlp = NLPModelsJuMP.MathOptNLPModel(JuMP.backend(src))
-  u = [2.0]
-  @test NLPModels.obj(nlp, u) == 8
-  @test NLPModels.grad(nlp, u) == [12]
-  @test NLPModels.cons(nlp, u) == [4]
-  @test Matrix(NLPModels.jac(nlp, u)) == fill(4, 1, 1)
-  @test NLPModels.jprod(nlp, u, [3.0]) == [12]
-  @test NLPModels.jtprod(nlp, u, [3.0]) == [12]
-  @test Matrix(NLPModels.hess(nlp, u, [3.0])) == fill(18, 1, 1)
-  @test NLPModels.hprod(nlp, u, [3.0], [4.0]) == [72]
-end
-
-@testset "Quadratic objective and an empty legacy block" begin
+@testset "Quadratic objective and vector quadratic constraints" begin
   src = JuMP.Model()
   unused = JuMP.@variable(src)
   x = JuMP.@variable(src)
@@ -313,10 +262,9 @@ end
   JuMP.@objective(src, Min, x^2)
   JuMP.@constraint(src, [2x^2 + 3] in MOI.Nonpositives(1))
   JuMP.@constraint(src, [x^2 - 4] in MOI.Zeros(1))
-  MOI.set(JuMP.backend(src), MOI.NLPBlock(), MOI.NLPBlockData([], LegacyObjective(), false))
   backend = CustomAD()
   nlp = NLPModelsJuMP.MathOptNLPModel(JuMP.backend(src); backend)
-  @test only(backend.models) === nlp.eval.model.inner
+  @test length(backend.models) == 1
   # MOI can return the two constraint types in either order.
   eq = only(findall(==(4.0), nlp.meta.lcon))
   le = 3 - eq

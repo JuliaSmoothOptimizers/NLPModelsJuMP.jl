@@ -81,8 +81,7 @@ function MOI.supports(
   ::Optimizer,
   ::Union{
     MOI.ObjectiveSense,
-    MOI.ObjectiveFunction{<:Union{LinQuad, MOI.ScalarNonlinearFunction}},
-    MOI.NLPBlock,
+    MOI.ObjectiveFunction{<:Union{VI, SAF, SQF, SNF}},
     MOI.UserDefinedFunction,
   },
 )
@@ -107,7 +106,11 @@ MOI.supports_constraint(::Optimizer, ::Type{VAF}, ::Type{<:VLS}) = true
 MOI.supports_constraint(::Optimizer, ::Type{SQF}, ::Type{<:ALS}) = true
 MOI.supports_constraint(::Optimizer, ::Type{VQF}, ::Type{<:VLS}) = true
 MOI.supports_constraint(::Optimizer, ::Type{SNF}, ::Type{<:ALS}) = true
-MOI.supports_constraint(::Optimizer, ::Type{MOI.VectorOfVariables}, ::Type{ORACLE}) = true
+MOI.supports_constraint(
+  ::Optimizer,
+  ::Type{MOI.VectorOfVariables},
+  ::Type{MOI.VectorNonlinearOracle{Float64}},
+) = true
 
 function MOI.copy_to(dest::Optimizer, src::MOI.ModelLike)
   if !haskey(dest.options, "solver")
