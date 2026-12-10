@@ -26,10 +26,19 @@ end
 
 function nlp_model(
   model::Union{JuMP.Model, MOI.ModelLike};
+  backend = MOI.Nonlinear.SparseReverseMode(),
+  kws...,
+)
+  ad = LinAD(backend)
+  return nlp_model(model, MOI.Nonlinear.model(ad), ad; kws...)
+end
+
+function nlp_model(
+  model::Union{JuMP.Model, MOI.ModelLike},
+  dest::ModelWithLin,
+  backend::LinAD;
   hessian::Bool = true,
   name::String = "Generic",
-  backend = MOI.Nonlinear.SparseReverseMode(),
-  dest = MOI.Nonlinear.model(backend),
   objective = nothing,
 )
   moimodel = model isa JuMP.Model ? JuMP.backend(model) : model
@@ -40,25 +49,25 @@ function nlp_model(
     if (F, S) == (VI, MOI.Parameter{Float64})
       throw(MOI.UnsupportedConstraint{F, S}())
     end
-    return !_linear_rows(F, S) && !_quadratic_rows(F, S)
+    return true
   end
   keep(::Any) = true
   index_map = MOI.copy_to(_FilteredCopy(dest, keep), model)
-  _copy_quadratic_constraints!(dest, moimodel, index_map)
+  inner = dest.inner
   if isnothing(objective)
-    sense = MOI.get(dest, MOI.ObjectiveSense())
+    sense = MOI.get(inner, MOI.ObjectiveSense())
     attrs = MOI.get(moimodel, MOI.ListOfModelAttributesSet())
     i = findfirst(attr -> attr isa MOI.ObjectiveFunction && keep(attr), attrs)
     objective_type = isnothing(i) ? Nothing : MOI.attribute_value_type(attrs[i])
   else
     sense = MOI.MIN_SENSE
     f = MOI.Utilities.map_indices(index_map, objective)
-    MOI.set(dest, MOI.ObjectiveFunction{typeof(f)}(), f)
+    MOI.set(inner, MOI.ObjectiveFunction{typeof(f)}(), f)
     objective_type = typeof(f)
   end
   # NLPModelMeta stores the original sense. The evaluator returns the objective as written.
-  MOI.set(dest, MOI.ObjectiveSense(), MOI.MIN_SENSE)
-  bounds = MOI.Utilities.variable_bounds(dest)
+  MOI.set(inner, MOI.ObjectiveSense(), MOI.MIN_SENSE)
+  bounds = MOI.Utilities.variable_bounds(inner)
   nvar = length(bounds.lower)
   x0 = zeros(nvar)
   if MOI.VariablePrimalStart() in MOI.get(moimodel, MOI.ListOfVariableAttributesSet())
@@ -69,12 +78,14 @@ function nlp_model(
       end
     end
   end
-  lincon, lin_lcon, lin_ucon = _linear_constraints(moimodel, index_map)
-  nlin = length(lin_lcon)
-  evaluator = MOI.Nonlinear.Evaluator(dest, backend, MOI.get(dest, MOI.ListOfVariableIndices()))
+  lincon = dest.lincon
+  nlin = length(lincon.bounds.lower)
+  lin_nnzj = length(lincon.jacobian.vals)
+  evaluator =
+    MOI.Nonlinear.Evaluator(inner, backend.inner, MOI.get(inner, MOI.ListOfVariableIndices()))
   nlcon = parser_NL(
     evaluator,
-    MOI.Utilities.constraint_bounds(dest);
+    MOI.Utilities.constraint_bounds(inner);
     hessian,
     has_objective = objective_type !== Nothing,
   )
@@ -87,12 +98,12 @@ function nlp_model(
     lvar = bounds.lower,
     uvar = bounds.upper,
     ncon = ncon,
-    lcon = vcat(lin_lcon, nlcon.nl_lcon),
-    ucon = vcat(lin_ucon, nlcon.nl_ucon),
-    nnzj = lincon.nnzj + nlcon.nnzj,
+    lcon = vcat(lincon.bounds.lower, nlcon.nl_lcon),
+    ucon = vcat(lincon.bounds.upper, nlcon.nl_ucon),
+    nnzj = lin_nnzj + nlcon.nnzj,
     nnzh = nlcon.nnzh,
     lin = collect(1:nlin),
-    lin_nnzj = lincon.nnzj,
+    lin_nnzj = lin_nnzj,
     nln_nnzj = nlcon.nnzj,
     minimize = sense != MOI.MAX_SENSE,
     islp = objective_type <: Union{Nothing, VI, SAF} && nlin == ncon,

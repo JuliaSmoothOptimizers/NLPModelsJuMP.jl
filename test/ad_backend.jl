@@ -188,12 +188,45 @@ end
   @test NLPModels.hprod(nls, [2.0], [1.0]) == [sum(J .^ 2 + F .* H)]
 end
 
+@testset "Linear constraint layer with a custom backend" begin
+  src = JuMP.Model()
+  unused = JuMP.@variable(src)
+  x, y = JuMP.@variable(src, [1:2])
+  JuMP.delete(src, unused)
+  interval = JuMP.@constraint(src, 2 <= x - y <= 4)
+  vector = JuMP.@constraint(src, [2x + 3, 5 - y] in MOI.Nonnegatives(2))
+  JuMP.@constraint(src, sin(x) <= 0)
+
+  backend = CustomAD()
+  opt = NLPModelsJuMP.Optimizer()
+  MOI.set(opt, MOI.AutomaticDifferentiationBackend(), backend)
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), identity)
+  @test opt.model isa NLPModelsJuMP.ModelWithLin
+  index_map = MOI.copy_to(opt, JuMP.backend(src))
+  @test backend.model_calls == 1
+  @test length(backend.models) == 1
+  @test index_map[JuMP.index(x)] == MOI.VariableIndex(1)
+  @test index_map[JuMP.index(interval)] isa typeof(JuMP.index(interval))
+  @test index_map[JuMP.index(vector)] isa typeof(JuMP.index(vector))
+  @test length(MOI.Utilities.constraint_bounds(opt.model.inner).lower) == 1
+  nlp = opt.nlp
+  @test nlp.meta.lin == [1, 2, 3]
+  # The source may list the scalar and vector constraint types in either order.
+  p = sortperm(nlp.meta.lcon[nlp.meta.lin])
+  @test nlp.meta.lcon[p] == [-5.0, -3.0, 2.0]
+  @test nlp.meta.ucon[p] == [Inf, Inf, 4.0]
+  @test NLPModels.cons_lin(nlp, [2.0, 3.0])[p] == [-3.0, 4.0, -1.0]
+  @test Matrix(NLPModels.jac_lin(nlp, [2.0, 3.0]))[p, :] == [0 -1; 2 0; 1 -1]
+  @test NLPModels.cons_nln(nlp, [2.0, 3.0]) ≈ [sin(2.0)]
+end
+
 @testset "Quadratic rows in the backend evaluator" begin
   for least_squares in (false, true)
     src = JuMP.Model()
     x, y = JuMP.@variable(src, [1:2])
     JuMP.@constraint(src, x + y == 5)
-    JuMP.@constraint(src, [x * y + 3, x^2 - 4] in MOI.Nonnegatives(2))
+    JuMP.@constraint(src, x * y >= -3)
+    JuMP.@constraint(src, x^2 >= 4)
     oracle = MOI.VectorNonlinearOracle(;
       dimension = 1,
       l = [-1.0],
@@ -284,14 +317,30 @@ end
   end
 end
 
-@testset "Quadratic objective and vector quadratic constraints" begin
+@testset "MOI bridges vector quadratics for the optimizer" begin
+  opt = NLPModelsJuMP.Optimizer()
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), identity)
+  bridged = MOI.instantiate(() -> opt; with_bridge_type = Float64)
+  model = JuMP.direct_model(bridged)
+  x = JuMP.@variable(model)
+  F = MOI.VectorQuadraticFunction{Float64}
+  @test !MOI.supports_constraint(opt, F, MOI.Nonpositives)
+  @test MOI.supports_constraint(bridged, F, MOI.Nonpositives)
+  ci = JuMP.@constraint(model, [x^2 - 4] in MOI.Nonpositives(1))
+  @test MOI.Bridges.is_bridged(bridged, JuMP.index(ci))
+  MOI.Utilities.attach_optimizer(bridged.model)
+  @test opt.nlp.meta.ucon == [4.0]
+  @test NLPModels.cons(opt.nlp, [3.0]) == [9.0]
+end
+
+@testset "Quadratic objective and scalar quadratic constraints" begin
   src = JuMP.Model()
   unused = JuMP.@variable(src)
   x = JuMP.@variable(src)
   JuMP.delete(src, unused)
   JuMP.@objective(src, Min, x^2)
-  JuMP.@constraint(src, [2x^2 + 3] in MOI.Nonpositives(1))
-  JuMP.@constraint(src, [x^2 - 4] in MOI.Zeros(1))
+  JuMP.@constraint(src, 2x^2 <= -3)
+  JuMP.@constraint(src, x^2 == 4)
   backend = CustomAD()
   nlp = NLPModelsJuMP.MathOptNLPModel(JuMP.backend(src); backend)
   @test length(backend.models) == 1
@@ -306,18 +355,36 @@ end
   @test NLPModels.hprod(nlp, [2.0], μ, [3.0]) == [54]
 end
 
-@testset "Quadratic constraint in a nonlinear-only model" begin
-  model = MOI.Nonlinear.Model()
-  x = MOI.VariableIndex(1)
+@testset "Native scalar quadratic constraints in the filtered copy" begin
+  src = MOI.Utilities.UniversalFallback(MOI.Utilities.Model{Float64}())
+  x = MOI.add_variable(src)
   f = 2.0 * x * x + 1.0
-  ci = NLPModelsJuMP._add_quadratic_constraint(model, f, MOI.LessThan(5.0))
-  @test ci isa MOI.ConstraintIndex{MOI.ScalarNonlinearFunction, MOI.LessThan{Float64}}
-  @test MOI.get(model, MOI.ConstraintSet(), ci) == MOI.LessThan(4.0)
-  evaluator = MOI.Nonlinear.Evaluator(model, MOI.Nonlinear.SparseReverseMode(), [x])
-  MOI.initialize(evaluator, [:Jac])
-  c = zeros(1)
-  MOI.eval_constraint(evaluator, c, [3.0])
-  @test c == [18]
+  ci = MOI.add_constraint(src, f, MOI.Interval(3.0, 5.0))
+  MOI.set(src, MOI.ConstraintDualStart(), ci, 0.25)
+  opt = NLPModelsJuMP.Optimizer()
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), identity)
+  index_map = MOI.copy_to(opt, src)
+  inner = opt.model.inner
+  @test MOI.is_valid(inner, index_map[ci])
+  @test MOI.get(inner, MOI.ConstraintDualStart(), index_map[ci]) == 0.25
+  @test MOI.get(inner, MOI.ConstraintFunction(), index_map[ci]).constant == 1.0
+  @test opt.nlp.meta.lcon == [3.0]
+  @test opt.nlp.meta.ucon == [5.0]
+  @test NLPModels.cons(opt.nlp, [3.0]) == [19.0]
+end
+
+@testset "Unbridged vector quadratic constraints" begin
+  src = JuMP.Model()
+  x = JuMP.@variable(src)
+  f, set = [x^2 - 4], MOI.Nonpositives(1)
+  JuMP.@constraint(src, f in set)
+  err = MOI.UnsupportedConstraint{MOI.VectorQuadraticFunction{Float64}, MOI.Nonpositives}
+  opt = NLPModelsJuMP.Optimizer()
+  @test_throws err MOI.add_constraint(opt, JuMP.moi_function(f), set)
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), identity)
+  @test_throws err MOI.copy_to(opt, JuMP.backend(src))
+  @test_throws err NLPModelsJuMP.MathOptNLPModel(src)
+  @test_throws err NLPModelsJuMP.MathOptNLSModel(src, [x])
 end
 
 end

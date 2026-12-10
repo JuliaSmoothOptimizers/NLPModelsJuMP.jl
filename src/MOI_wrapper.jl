@@ -12,10 +12,10 @@ mutable struct Optimizer <: MOI.AbstractOptimizer
   solver
   nlp::Union{Nothing, MathOptNLPModel}
   stats::Union{Nothing, SolverCore.GenericExecutionStats}
-  ad_backend::MOI.Nonlinear.AbstractAutomaticDifferentiation
-  model::MOI.ModelLike
+  ad_backend::LinAD
+  model::ModelWithLin
   function Optimizer()
-    backend = MOI.Nonlinear.SparseReverseMode()
+    backend = LinAD(MOI.Nonlinear.SparseReverseMode())
     return new(
       Dict{String, Any}(),
       false,
@@ -29,14 +29,15 @@ mutable struct Optimizer <: MOI.AbstractOptimizer
 end
 
 MOI.supports(::Optimizer, ::MOI.AutomaticDifferentiationBackend) = true
-MOI.get(optimizer::Optimizer, ::MOI.AutomaticDifferentiationBackend) = optimizer.ad_backend
+MOI.get(optimizer::Optimizer, ::MOI.AutomaticDifferentiationBackend) = optimizer.ad_backend.inner
 function MOI.set(
   optimizer::Optimizer,
   ::MOI.AutomaticDifferentiationBackend,
   backend::MOI.Nonlinear.AbstractAutomaticDifferentiation,
 )
-  optimizer.model = MOI.Nonlinear.model(backend)
-  optimizer.ad_backend = backend
+  ad = LinAD(backend)
+  optimizer.model = MOI.Nonlinear.model(ad)
+  optimizer.ad_backend = ad
   return
 end
 
@@ -111,15 +112,6 @@ function MOI.supports_constraint(
   F::Type{<:MOI.AbstractFunction},
   S::Type{<:MOI.AbstractSet},
 )
-  # _linear_constraints builds these rows directly for the NLPModels linear constraint API.
-  if _linear_rows(F, S)
-    return true
-  end
-  if _quadratic_rows(F, S)
-    scalar_set = F == VQF ? MOI.Utilities.scalar_set_type(S, Float64) : S
-    return MOI.supports_constraint(opt.model, SQF, scalar_set) ||
-           MOI.supports_constraint(opt.model, SNF, scalar_set)
-  end
   return MOI.supports_constraint(opt.model, F, S)
 end
 
@@ -130,7 +122,7 @@ function MOI.copy_to(dest::Optimizer, src::MOI.ModelLike)
     )
   end
   model = _empty_backend_model(dest)
-  nlp, index_map = nlp_model(src; backend = dest.ad_backend, dest = model)
+  nlp, index_map = nlp_model(src, model, dest.ad_backend)
   dest.solver = dest.options["solver"](nlp)
   dest.model = model
   dest.nlp = nlp
