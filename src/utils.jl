@@ -19,18 +19,6 @@ const ALS = Union{
 }
 const VLS = Union{MOI.Nonnegatives, MOI.Nonpositives, MOI.Zeros}
 
-# Sparse matrix in coordinate format
-struct COO
-  rows::Vector{Int}
-  cols::Vector{Int}
-  vals::Vector{Float64}
-end
-
-struct LinearConstraints
-  jacobian::COO
-  nnzj::Int
-end
-
 """
     NonLinearStructure
 
@@ -80,46 +68,6 @@ function _add_quadratic_constraint(model, f::VQF, set)
   return
 end
 
-# NLPModels exposes the constant Jacobian of the linear rows separately.
-function _linear_constraints(src, index_map)
-  jacobian = COO(Int[], Int[], Float64[])
-  lower, upper = Float64[], Float64[]
-  for (F, S) in MOI.get(src, MOI.ListOfConstraintTypesPresent())
-    if _linear_rows(F, S)
-      _append_linear_constraints!(jacobian, lower, upper, src, index_map, F, S)
-    end
-  end
-  return LinearConstraints(jacobian, length(jacobian.vals)), lower, upper
-end
-
-function _append_linear_constraints!(
-  jacobian,
-  lower,
-  upper,
-  src,
-  index_map,
-  ::Type{F},
-  ::Type{S},
-) where {F, S}
-  for (i, ci) in enumerate(MOI.get(src, MOI.ListOfConstraintIndices{F, S}()))
-    index_map[ci] = MOI.ConstraintIndex{F, S}(i)
-    f = MOI.get(src, MOI.ConstraintFunction(), ci)
-    set = MOI.get(src, MOI.ConstraintSet(), ci)
-    for (row, scalar_set) in _scalar_rows(f, set)
-      bounds = MOI.Interval(scalar_set)
-      push!(lower, bounds.lower - row.constant)
-      push!(upper, bounds.upper - row.constant)
-      for term in row.terms
-        push!(jacobian.rows, length(lower))
-        push!(jacobian.cols, index_map[term.variable].value)
-        push!(jacobian.vals, term.coefficient)
-      end
-    end
-  end
-  return
-end
-
-_linear_rows(F, S) = (F == SAF && S <: ALS) || (F == VAF && S <: VLS)
 _quadratic_rows(F, S) = (F == SQF && S <: ALS) || (F == VQF && S <: VLS)
 
 # JuMP materializes legacy nonlinear data in copy_to. Apply the source filter after that step.

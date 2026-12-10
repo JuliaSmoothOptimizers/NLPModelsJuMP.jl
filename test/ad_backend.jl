@@ -188,6 +188,38 @@ end
   @test NLPModels.hprod(nls, [2.0], [1.0]) == [sum(J .^ 2 + F .* H)]
 end
 
+@testset "Linear constraint layer with a custom backend" begin
+  src = JuMP.Model()
+  unused = JuMP.@variable(src)
+  x, y = JuMP.@variable(src, [1:2])
+  JuMP.delete(src, unused)
+  interval = JuMP.@constraint(src, 2 <= x - y <= 4)
+  vector = JuMP.@constraint(src, [2x + 3, 5 - y] in MOI.Nonnegatives(2))
+  JuMP.@constraint(src, sin(x) <= 0)
+
+  backend = CustomAD()
+  opt = NLPModelsJuMP.Optimizer()
+  MOI.set(opt, MOI.AutomaticDifferentiationBackend(), backend)
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), identity)
+  @test opt.model isa NLPModelsJuMP.ModelWithLin
+  index_map = MOI.copy_to(opt, JuMP.backend(src))
+  @test backend.model_calls == 1
+  @test length(backend.models) == 1
+  @test index_map[JuMP.index(x)] == MOI.VariableIndex(1)
+  @test index_map[JuMP.index(interval)] isa typeof(JuMP.index(interval))
+  @test index_map[JuMP.index(vector)] isa typeof(JuMP.index(vector))
+  @test length(MOI.Utilities.constraint_bounds(opt.model.inner).lower) == 1
+  nlp = opt.nlp
+  @test nlp.meta.lin == [1, 2, 3]
+  # The source may list the scalar and vector constraint types in either order.
+  p = sortperm(nlp.meta.lcon[nlp.meta.lin])
+  @test nlp.meta.lcon[p] == [-5.0, -3.0, 2.0]
+  @test nlp.meta.ucon[p] == [Inf, Inf, 4.0]
+  @test NLPModels.cons_lin(nlp, [2.0, 3.0])[p] == [-3.0, 4.0, -1.0]
+  @test Matrix(NLPModels.jac_lin(nlp, [2.0, 3.0]))[p, :] == [0 -1; 2 0; 1 -1]
+  @test NLPModels.cons_nln(nlp, [2.0, 3.0]) ≈ [sin(2.0)]
+end
+
 @testset "Quadratic rows in the backend evaluator" begin
   for least_squares in (false, true)
     src = JuMP.Model()
