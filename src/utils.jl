@@ -122,26 +122,17 @@ end
 _linear_rows(F, S) = (F == SAF && S <: ALS) || (F == VAF && S <: VLS)
 _quadratic_rows(F, S) = (F == SQF && S <: ALS) || (F == VQF && S <: VLS)
 
-# NLPModels exposes linear rows separately and moves quadratic constants into the bounds.
-_copy_to_backend(::Any) = true
-_copy_to_backend(::MOI.AbstractVariableAttribute) = false
-_copy_to_backend(::MOI.AbstractConstraintAttribute) = false
-_copy_to_backend(::Union{MOI.Name, MOI.ObjectiveFunction, MOI.ObjectiveSense}) = false
-_copy_to_backend((F, S)::Tuple{Type, Type}) = !_linear_rows(F, S) && !_quadratic_rows(F, S)
-
-function _jump_backend(model::JuMP.Model)
-  legacy = JuMP.nonlinear_model(model)
-  if !isnothing(legacy) && !MOI.is_empty(legacy)
-    throw(MOI.UnsupportedAttribute(MOI.NLPBlock(), "Use @objective, @constraint, and @expression."))
-  end
-  return JuMP.backend(model)
+# JuMP materializes legacy nonlinear data in copy_to. Apply the source filter after that step.
+struct _FilteredCopy{M, F} <: MOI.ModelLike
+  model::M
+  filter::F
 end
 
-function _copy_to_backend!(dest, src, objective)
-  if (VI, MOI.Parameter{Float64}) in MOI.get(src, MOI.ListOfConstraintTypesPresent())
-    throw(MOI.UnsupportedConstraint{VI, MOI.Parameter{Float64}}())
-  end
-  index_map = MOI.copy_to(dest, MOI.Utilities.ModelFilter(_copy_to_backend, src))
+function MOI.copy_to(dest::_FilteredCopy, src::MOI.ModelLike)
+  return MOI.copy_to(dest.model, MOI.Utilities.ModelFilter(dest.filter, src))
+end
+
+function _copy_quadratic_constraints!(dest, src, index_map)
   for (F, S) in MOI.get(src, MOI.ListOfConstraintTypesPresent())
     if !_quadratic_rows(F, S)
       continue
@@ -152,13 +143,7 @@ function _copy_to_backend!(dest, src, objective)
       index_map[ci] = result isa typeof(ci) ? result : MOI.ConstraintIndex{F, S}(i)
     end
   end
-  # NLPModelMeta stores the sense. Evaluate the objective as written, including for maximization.
-  MOI.set(dest, MOI.ObjectiveSense(), MOI.MIN_SENSE)
-  if !isnothing(objective)
-    f = MOI.Utilities.map_indices(index_map, objective)
-    MOI.set(dest, MOI.ObjectiveFunction{typeof(f)}(), f)
-  end
-  return index_map
+  return
 end
 
 function parser_NL(eval, bounds; hessian, has_objective)

@@ -20,34 +20,44 @@ Linear constraint rows come first, followed by the rows in the backend model’s
 
 `hessian` should be set to `false` for multivariate user-defined functions registered without hessian.
 """
-function MathOptNLPModel(jmodel::JuMP.Model; kws...)
-  return MathOptNLPModel(_jump_backend(jmodel); kws...)
-end
-
-function MathOptNLPModel(moimodel::MOI.ModelLike; kws...)
-  return nlp_model(moimodel; kws...)[1]
+function MathOptNLPModel(model::Union{JuMP.Model, MOI.ModelLike}; kws...)
+  return nlp_model(model; kws...)[1]
 end
 
 function nlp_model(
-  moimodel::MOI.ModelLike;
+  model::Union{JuMP.Model, MOI.ModelLike};
   hessian::Bool = true,
   name::String = "Generic",
   backend = MOI.Nonlinear.SparseReverseMode(),
   dest = MOI.Nonlinear.model(backend),
   objective = nothing,
 )
-  attrs = MOI.get(moimodel, MOI.ListOfModelAttributesSet())
-  if MOI.NLPBlock() in attrs
-    throw(MOI.UnsupportedAttribute(MOI.NLPBlock(), "Use scalar nonlinear functions instead."))
+  moimodel = model isa JuMP.Model ? JuMP.backend(model) : model
+  # The NLS constructor supplies its own objective. Ignore inactive feasibility objectives too.
+  keep(::MOI.ObjectiveFunction) =
+    isnothing(objective) && MOI.get(moimodel, MOI.ObjectiveSense()) != MOI.FEASIBILITY_SENSE
+  function keep((F, S)::Tuple{Type, Type})
+    if (F, S) == (VI, MOI.Parameter{Float64})
+      throw(MOI.UnsupportedConstraint{F, S}())
+    end
+    return !_linear_rows(F, S) && !_quadratic_rows(F, S)
   end
-  sense = MOI.get(moimodel, MOI.ObjectiveSense())
-  if !isnothing(objective)
+  keep(::Any) = true
+  index_map = MOI.copy_to(_FilteredCopy(dest, keep), model)
+  _copy_quadratic_constraints!(dest, moimodel, index_map)
+  if isnothing(objective)
+    sense = MOI.get(dest, MOI.ObjectiveSense())
+    attrs = MOI.get(moimodel, MOI.ListOfModelAttributesSet())
+    i = findfirst(attr -> attr isa MOI.ObjectiveFunction && keep(attr), attrs)
+    objective_type = isnothing(i) ? Nothing : MOI.attribute_value_type(attrs[i])
+  else
     sense = MOI.MIN_SENSE
-  elseif sense != MOI.FEASIBILITY_SENSE && any(attr -> attr isa MOI.ObjectiveFunction, attrs)
-    F = MOI.get(moimodel, MOI.ObjectiveFunctionType())
-    objective = MOI.get(moimodel, MOI.ObjectiveFunction{F}())
+    f = MOI.Utilities.map_indices(index_map, objective)
+    MOI.set(dest, MOI.ObjectiveFunction{typeof(f)}(), f)
+    objective_type = typeof(f)
   end
-  index_map = _copy_to_backend!(dest, moimodel, objective)
+  # NLPModelMeta stores the original sense. The evaluator returns the objective as written.
+  MOI.set(dest, MOI.ObjectiveSense(), MOI.MIN_SENSE)
   bounds = MOI.Utilities.variable_bounds(dest)
   nvar = length(bounds.lower)
   x0 = zeros(nvar)
@@ -66,7 +76,7 @@ function nlp_model(
     evaluator,
     MOI.Utilities.constraint_bounds(dest);
     hessian,
-    has_objective = !isnothing(objective),
+    has_objective = objective_type !== Nothing,
   )
   ncon = nlin + nlcon.nnln
   features = MOI.features_available(evaluator)
@@ -85,7 +95,7 @@ function nlp_model(
     lin_nnzj = lincon.nnzj,
     nln_nnzj = nlcon.nnzj,
     minimize = sense != MOI.MAX_SENSE,
-    islp = objective isa Union{Nothing, VI, SAF} && nlin == ncon,
+    islp = objective_type <: Union{Nothing, VI, SAF} && nlin == ncon,
     name = name,
     jprod_available = jac_products,
     jtprod_available = jac_products,
