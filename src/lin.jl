@@ -54,7 +54,7 @@ end
 function MOI.copy_to(dest::ModelWithLin, src::MOI.ModelLike)
   keep((F, S)::Tuple{Type, Type}) = !_linear_rows(F, S)
   keep(::Any) = true
-  index_map = _copy_to_backend(dest.inner, MOI.Utilities.ModelFilter(keep, src))
+  index_map = MOI.copy_to(dest.inner, MOI.Utilities.ModelFilter(keep, src))
   lincon = LinearConstraints()
   for (F, S) in MOI.get(src, MOI.ListOfConstraintTypesPresent())
     if _linear_rows(F, S)

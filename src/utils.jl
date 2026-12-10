@@ -8,8 +8,6 @@ const MOI = MathOptInterface
 const VI = MOI.VariableIndex
 const SAF = MOI.ScalarAffineFunction{Float64}
 const VAF = MOI.VectorAffineFunction{Float64}
-const SQF = MOI.ScalarQuadraticFunction{Float64}
-const VQF = MOI.VectorQuadraticFunction{Float64}
 const SNF = MOI.ScalarNonlinearFunction
 const ALS = Union{
   MOI.EqualTo{Float64},
@@ -50,58 +48,6 @@ _scalar_rows(f::MOI.AbstractScalarFunction, set) = ((f, set),)
 function _scalar_rows(f::MOI.AbstractVectorFunction, set)
   scalar_set = MOI.Utilities.scalar_set_type(typeof(set), Float64)(0.0)
   return ((row, scalar_set) for row in MOI.Utilities.scalarize(f))
-end
-
-_quadratic_rows(F, S) = (F == SQF && S <: ALS) || (F == VQF && S <: VLS)
-
-# Restrict MOI's standard bridges to the two quadratic function types.
-abstract type _QuadraticBridge{F} <: MOI.Bridges.Constraint.AbstractBridge end
-
-function MOI.supports_constraint(
-  ::Type{_QuadraticBridge{F}},
-  ::Type{F},
-  ::Type{S},
-) where {F <: MOI.AbstractFunction, S <: MOI.AbstractSet}
-  return _quadratic_rows(F, S)
-end
-
-function MOI.Bridges.Constraint.concrete_bridge_type(
-  ::Type{_QuadraticBridge{F}},
-  ::Type{F},
-  ::Type{S},
-) where {F <: MOI.AbstractFunction, S <: MOI.AbstractSet}
-  bridge =
-    F == SQF ? MOI.Bridges.Constraint.ToScalarNonlinearBridge{Float64} :
-    MOI.Bridges.Constraint.ScalarizeBridge{Float64}
-  return MOI.Bridges.Constraint.concrete_bridge_type(bridge, F, S)
-end
-
-function _quadratic_bridges(model)
-  scalar = MOI.Bridges.LazyBridgeOptimizer(model)
-  MOI.Bridges.add_bridge(scalar, _QuadraticBridge{SQF})
-  return MOI.Bridges.Constraint.SingleBridgeOptimizer{_QuadraticBridge{VQF}}(scalar)
-end
-
-function _copy_to_backend(model, src)
-  needs_bridge = any(MOI.get(src, MOI.ListOfConstraintTypesPresent())) do (F, S)
-    return (F == VQF && S <: VLS) || (F == SQF && S <: ALS && !MOI.supports_constraint(model, F, S))
-  end
-  if !needs_bridge
-    return MOI.copy_to(model, src)
-  elseif MOI.supports_incremental_interface(model)
-    return MOI.copy_to(_quadratic_bridges(model), src)
-  end
-  # The bridges add rows incrementally. Stage them when the backend requires a bulk copy.
-  cache = MOI.Utilities.CachingOptimizer(MOI.default_cache(model, Float64), model)
-  index_map = MOI.copy_to(_quadratic_bridges(cache), src)
-  MOI.Utilities.attach_optimizer(cache)
-  # Native indices belong to the backend. Bridged constraints keep their bridge indices.
-  for (ci, mapped) in index_map
-    if haskey(cache.model_to_optimizer_map, mapped)
-      index_map[ci] = cache.model_to_optimizer_map[mapped]
-    end
-  end
-  return index_map
 end
 
 # JuMP materializes legacy nonlinear data in copy_to. Apply the source filter after that step.

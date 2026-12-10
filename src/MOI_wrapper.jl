@@ -112,11 +112,6 @@ function MOI.supports_constraint(
   F::Type{<:MOI.AbstractFunction},
   S::Type{<:MOI.AbstractSet},
 )
-  if _quadratic_rows(F, S)
-    scalar_set = F == VQF ? MOI.Utilities.scalar_set_type(S, Float64) : S
-    return MOI.supports_constraint(opt.model, SQF, scalar_set) ||
-           MOI.supports_constraint(opt.model, SNF, scalar_set)
-  end
   return MOI.supports_constraint(opt.model, F, S)
 end
 
