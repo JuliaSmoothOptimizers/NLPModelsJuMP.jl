@@ -338,18 +338,89 @@ end
   @test NLPModels.hprod(nlp, [2.0], μ, [3.0]) == [54]
 end
 
-@testset "Quadratic constraint in a nonlinear-only model" begin
-  model = MOI.Nonlinear.Model()
-  x = MOI.VariableIndex(1)
+@testset "Native scalar quadratic constraints in the filtered copy" begin
+  src = MOI.Utilities.UniversalFallback(MOI.Utilities.Model{Float64}())
+  x = MOI.add_variable(src)
   f = 2.0 * x * x + 1.0
-  ci = NLPModelsJuMP._add_quadratic_constraint(model, f, MOI.LessThan(5.0))
-  @test ci isa MOI.ConstraintIndex{MOI.ScalarNonlinearFunction, MOI.LessThan{Float64}}
-  @test MOI.get(model, MOI.ConstraintSet(), ci) == MOI.LessThan(4.0)
-  evaluator = MOI.Nonlinear.Evaluator(model, MOI.Nonlinear.SparseReverseMode(), [x])
-  MOI.initialize(evaluator, [:Jac])
-  c = zeros(1)
-  MOI.eval_constraint(evaluator, c, [3.0])
-  @test c == [18]
+  ci = MOI.add_constraint(src, f, MOI.Interval(3.0, 5.0))
+  MOI.set(src, MOI.ConstraintDualStart(), ci, 0.25)
+  opt = NLPModelsJuMP.Optimizer()
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), identity)
+  index_map = MOI.copy_to(opt, src)
+  inner = opt.model.inner
+  @test MOI.is_valid(inner, index_map[ci])
+  @test MOI.get(inner, MOI.ConstraintDualStart(), index_map[ci]) == 0.25
+  @test MOI.get(inner, MOI.ConstraintFunction(), index_map[ci]).constant == 1.0
+  # A backend that accepts primal starts receives them in the same coordinates.
+  MOI.set(src, MOI.ConstraintPrimalStart(), ci, 5.0)
+  dest = MOI.Utilities.UniversalFallback(MOI.Utilities.Model{Float64}())
+  mapped = NLPModelsJuMP._copy_to_backend(dest, src)
+  @test MOI.get(dest, MOI.ConstraintPrimalStart(), mapped[ci]) == 5.0
+  @test opt.nlp.meta.lcon == [3.0]
+  @test opt.nlp.meta.ucon == [5.0]
+  @test NLPModels.cons(opt.nlp, [3.0]) == [19.0]
+end
+
+# This backend assigns different indices from the intermediate cache and only accepts a bulk copy.
+struct CopyOnlyModel{M} <: MOI.ModelLike
+  inner::M
+end
+
+MOI.empty!(model::CopyOnlyModel) = MOI.empty!(model.inner)
+MOI.is_empty(model::CopyOnlyModel) = MOI.is_empty(model.inner)
+MOI.copy_to(model::CopyOnlyModel, src::MOI.ModelLike) = MOI.copy_to(model.inner, src)
+
+function MOI.supports_constraint(
+  model::CopyOnlyModel,
+  F::Type{<:MOI.AbstractFunction},
+  S::Type{<:MOI.AbstractSet},
+)
+  return MOI.supports_constraint(model.inner, F, S)
+end
+
+function MOI.supports_constraint(
+  ::CopyOnlyModel,
+  ::Type{MOI.ScalarQuadraticFunction{Float64}},
+  ::Type{MOI.LessThan{Float64}},
+)
+  return false
+end
+
+@testset "Quadratic bridges with a copy-only backend" begin
+  src = MOI.Utilities.Model{Float64}()
+  x = MOI.add_variable(src)
+  bound = MOI.add_constraint(src, x, MOI.LessThan(5.0))
+  vector = MOI.add_constraint(src, MOI.Utilities.vectorize([2.0 * x * x + 1.0]), MOI.Zeros(1))
+  model = CopyOnlyModel(MOI.Utilities.MockOptimizer(MOI.Utilities.Model{Float64}()))
+  index_map = NLPModelsJuMP._copy_to_backend(model, src)
+  @test MOI.is_valid(model.inner, index_map[x])
+  @test MOI.is_valid(model.inner, index_map[bound])
+  @test index_map[vector] isa typeof(vector)
+  row = only(
+    MOI.get(
+      model.inner,
+      MOI.ListOfConstraintIndices{MOI.ScalarQuadraticFunction{Float64}, MOI.EqualTo{Float64}}(),
+    ),
+  )
+  @test MOI.get(model.inner, MOI.ConstraintSet(), row) == MOI.EqualTo(-1.0)
+end
+
+@testset "Copy a quadratic row as a nonlinear constraint" begin
+  src = MOI.Utilities.Model{Float64}()
+  x = MOI.add_variable(src)
+  ci = MOI.add_constraint(src, 2.0 * x * x + 1.0, MOI.LessThan(5.0))
+  model = CopyOnlyModel(MOI.Utilities.MockOptimizer(MOI.Utilities.Model{Float64}()))
+  index_map = NLPModelsJuMP._copy_to_backend(model, src)
+  @test index_map[ci] isa typeof(ci)
+  row = only(
+    MOI.get(
+      model.inner,
+      MOI.ListOfConstraintIndices{MOI.ScalarNonlinearFunction, MOI.LessThan{Float64}}(),
+    ),
+  )
+  @test MOI.get(model.inner, MOI.ConstraintSet(), row) == MOI.LessThan(5.0)
+  f = MOI.get(model.inner, MOI.ConstraintFunction(), row)
+  @test MOI.Utilities.eval_variables(_ -> 3.0, model.inner, f) == 19.0
 end
 
 end

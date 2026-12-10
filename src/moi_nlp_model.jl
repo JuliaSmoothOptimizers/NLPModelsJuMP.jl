@@ -49,12 +49,11 @@ function nlp_model(
     if (F, S) == (VI, MOI.Parameter{Float64})
       throw(MOI.UnsupportedConstraint{F, S}())
     end
-    return !_quadratic_rows(F, S)
+    return true
   end
   keep(::Any) = true
   index_map = MOI.copy_to(_FilteredCopy(dest, keep), model)
   inner = dest.inner
-  _copy_quadratic_constraints!(inner, moimodel, index_map)
   if isnothing(objective)
     sense = MOI.get(inner, MOI.ObjectiveSense())
     attrs = MOI.get(moimodel, MOI.ListOfModelAttributesSet())
