@@ -69,15 +69,7 @@ function nlp_model(
   MOI.set(inner, MOI.ObjectiveSense(), MOI.MIN_SENSE)
   bounds = MOI.Utilities.variable_bounds(inner)
   nvar = length(bounds.lower)
-  x0 = zeros(nvar)
-  if MOI.VariablePrimalStart() in MOI.get(moimodel, MOI.ListOfVariableAttributesSet())
-    for x in MOI.get(moimodel, MOI.ListOfVariableIndices())
-      value = MOI.get(moimodel, MOI.VariablePrimalStart(), x)
-      if !isnothing(value)
-        x0[index_map[x].value] = value
-      end
-    end
-  end
+  x0 = _start(moimodel, index_map, nvar)
   lincon = dest.lincon
   nlin = length(lincon.bounds.lower)
   lin_nnzj = length(lincon.jacobian.vals)
@@ -123,4 +115,18 @@ function nlp_model(
     Counters(),
   ),
   index_map
+end
+
+# The starting point of the `nvar` variables of the copy of `model` with `index_map`.
+function _start(model, index_map, nvar)
+  x0 = zeros(nvar)
+  if MOI.VariablePrimalStart() in MOI.get(model, MOI.ListOfVariableAttributesSet())
+    for x in MOI.get(model, MOI.ListOfVariableIndices())
+      value = MOI.get(model, MOI.VariablePrimalStart(), x)
+      if !isnothing(value)
+        x0[index_map[x].value] = value
+      end
+    end
+  end
+  return x0
 end
