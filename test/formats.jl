@@ -1,0 +1,99 @@
+module TestFormats
+
+using Test
+using JuMP
+import JSOSolvers
+import MathOptInterface as MOI
+import NLPModels
+import NLPModelsJuMP
+
+NLPModelsJuMP.model_format(::Type{<:JSOSolvers.TrunkSolverNLS}) = NLPModelsJuMP.NLSFormat()
+
+function runtests()
+  for name in names(@__MODULE__; all = true)
+    if startswith("$(name)", "test_")
+      @testset "$(name)" begin
+        getfield(@__MODULE__, name)()
+      end
+    end
+  end
+  return
+end
+
+function test_default_format()
+  @test NLPModelsJuMP.model_format(nothing) == NLPModelsJuMP.NLPFormat()
+  @test NLPModelsJuMP.model_format(JSOSolvers.TrunkSolverNLS) == NLPModelsJuMP.NLSFormat()
+  return
+end
+
+function _nls_model()
+  model = Model(NLPModelsJuMP.Optimizer)
+  set_attribute(model, "solver", JSOSolvers.TrunkSolverNLS)
+  set_silent(model)
+  @variable(model, x, start = 0.5)
+  @variable(model, y, start = 0.5)
+  return model, x, y
+end
+
+function test_scalar_sum_of_squares()
+  model, x, y = _nls_model()
+  @objective(model, Min, (x * y - 2)^2 + (exp(x - 1) - 1)^2)
+  optimize!(model)
+  nls = unsafe_backend(model).nlp
+  @test nls isa NLPModelsJuMP.MathOptNLSModel
+  @test nls.nls_meta.nequ == 2
+  z = [0.3, -0.7]
+  F = NLPModels.residual(nls, z)
+  @test NLPModels.obj(nls, z) ≈ 0.5 * sum(abs2, F)
+  @test F ≈ sqrt(2) * [z[1] * z[2] - 2, exp(z[1] - 1) - 1]
+  @test NLPModels.grad(nls, z) ≈ NLPModels.jtprod_residual(nls, z, F)
+  @test termination_status(model) == MOI.LOCALLY_SOLVED
+  @test value(x) ≈ 1 atol = 1e-4
+  @test value(y) ≈ 2 atol = 1e-4
+  @test objective_value(model) ≈ 0 atol = 1e-8
+  return
+end
+
+function test_single_square()
+  model, x, _ = _nls_model()
+  @objective(model, Min, sin(x)^2)
+  optimize!(model)
+  @test unsafe_backend(model).nlp.nls_meta.nequ == 1
+  @test value(x) ≈ 0 atol = 1e-4
+  return
+end
+
+# Mimics `ArrayDiff.ArrayNonlinearFunction`.
+struct _ArrayFunction <: MOI.AbstractVectorFunction
+  head::Symbol
+  args::Vector{Any}
+  broadcasted::Bool
+end
+
+function test_array_sum_of_squares()
+  r = _ArrayFunction(:-, Any[MOI.VariableIndex(1), [1.0, 2.0]], true)
+  f = MOI.ScalarNonlinearFunction(:sum, Any[_ArrayFunction(:^, Any[r, 2], true)])
+  @test NLPModelsJuMP._squared(f) == Any[r]
+  # Matrix power instead of an elementwise square
+  f = MOI.ScalarNonlinearFunction(:sum, Any[_ArrayFunction(:^, Any[r, 2], false)])
+  @test isnothing(NLPModelsJuMP._squared(f))
+  return
+end
+
+function test_not_sum_of_squares()
+  model, x, y = _nls_model()
+  @objective(model, Min, (x * y - 2)^2 + exp(x))
+  @test_throws ErrorException(
+    "`NLSFormat` requires the minimization of a nonlinear objective of the form `sum(r .^ 2)` or `r₁^2 + r₂^2 + ⋯`.",
+  ) optimize!(model)
+  # JuMP expands the square of an affine residual into a `QuadExpr`.
+  @objective(model, Min, (x - 1)^2 + sin(y)^2)
+  @test_throws ErrorException optimize!(model)
+  @objective(model, Max, (x * y - 2)^2)
+  @test_throws ErrorException optimize!(model)
+  return
+end
+
+end  # module
+
+TestFormats.runtests()
