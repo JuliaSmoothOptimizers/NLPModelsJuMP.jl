@@ -1,4 +1,4 @@
-export NLPFormat, NLSFormat
+export NLPFormat, NLSFormat, QuadraticFormat
 
 """
     abstract type AbstractFormat end
@@ -110,3 +110,11 @@ function _squared(f::MOI.AbstractVectorFunction)
   end
   return nothing
 end
+
+"""
+    QuadraticFormat()
+
+Build a `QuadraticModels.QuadraticModel` from a model with linear constraints and
+a linear or quadratic objective. It requires QuadraticModels to be loaded.
+"""
+struct QuadraticFormat <: AbstractFormat end
