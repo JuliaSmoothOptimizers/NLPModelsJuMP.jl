@@ -1,16 +1,17 @@
-import SolverCore
-
 """
     Optimizer()
 
 Set `MOI.AutomaticDifferentiationBackend()` to select the backend that the next
 `MOI.copy_to` will use for the objective and nonlinear constraints.
+
+The `"solver"` attribute selects, through [`model_format`](@ref), the kind of
+model that `MOI.copy_to` builds.
 """
 mutable struct Optimizer <: MOI.AbstractOptimizer
   options::Dict{String, Any}
   silent::Bool
   solver
-  nlp::Union{Nothing, MathOptNLPModel}
+  nlp::Union{Nothing, AbstractNLPModel}
   stats::Union{Nothing, SolverCore.GenericExecutionStats}
   ad_backend::LinAD
   model::ModelWithLin
@@ -122,8 +123,9 @@ function MOI.copy_to(dest::Optimizer, src::MOI.ModelLike)
     )
   end
   model = _empty_backend_model(dest)
-  nlp, index_map = nlp_model(src, model, dest.ad_backend)
-  dest.solver = dest.options["solver"](nlp)
+  solver = dest.options["solver"]
+  nlp, index_map = nlp_model(model_format(solver), src, model, dest.ad_backend)
+  dest.solver = solver(nlp)
   dest.model = model
   dest.nlp = nlp
   dest.stats = nothing
@@ -139,7 +141,7 @@ function MOI.optimize!(model::Optimizer)
   else
     options[:verbose] = 1
   end
-  model.stats = SolverCore.GenericExecutionStats(model.nlp)
+  model.stats = execution_stats(model_format(model.options["solver"]), model.nlp)
   SolverCore.solve!(model.solver, model.nlp, model.stats; options...)
   return
 end
