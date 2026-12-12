@@ -40,6 +40,7 @@ function nlp_model(
   hessian::Bool = true,
   name::String = "Generic",
   objective = nothing,
+  as_minimization::Bool = false,
 )
   moimodel = model isa JuMP.Model ? JuMP.backend(model) : model
   # The NLS constructor supplies its own objective. Ignore inactive feasibility objectives too.
@@ -65,8 +66,12 @@ function nlp_model(
     MOI.set(inner, MOI.ObjectiveFunction{typeof(f)}(), f)
     objective_type = typeof(f)
   end
-  # NLPModelMeta stores the original sense. The evaluator returns the objective as written.
-  MOI.set(inner, MOI.ObjectiveSense(), MOI.MIN_SENSE)
+  # By default, NLPModelMeta stores the original sense and the evaluator returns the
+  # objective as written. With `as_minimization`, the evaluator keeps `MAX_SENSE` so
+  # that it returns the opposite objective, as for Ipopt.
+  if !as_minimization || sense != MOI.MAX_SENSE
+    MOI.set(inner, MOI.ObjectiveSense(), MOI.MIN_SENSE)
+  end
   bounds = MOI.Utilities.variable_bounds(inner)
   nvar = length(bounds.lower)
   x0 = zeros(nvar)
@@ -105,7 +110,7 @@ function nlp_model(
     lin = collect(1:nlin),
     lin_nnzj = lin_nnzj,
     nln_nnzj = nlcon.nnzj,
-    minimize = sense != MOI.MAX_SENSE,
+    minimize = as_minimization || sense != MOI.MAX_SENSE,
     islp = objective_type <: Union{Nothing, VI, SAF} && nlin == ncon,
     name = name,
     jprod_available = jac_products,

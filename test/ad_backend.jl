@@ -102,6 +102,31 @@ end
   @test MOI.get(opt, attr) === backend
 end
 
+@testset "Maximization is solved as a minimization" begin
+  src = JuMP.Model()
+  x = JuMP.@variable(src, start = 1.0)
+  JuMP.@objective(src, Max, 5 - (x - 3)^2)
+  JuMP.@constraint(src, x <= 2)
+  opt = NLPModelsJuMP.Optimizer()
+  recorder = RecordSolver()
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), recorder)
+  MOI.optimize!(opt, JuMP.backend(src))
+  nlp = only(recorder.models)
+  @test nlp.meta.minimize
+  @test NLPModels.obj(nlp, [2.0]) == -4.0
+  @test NLPModels.grad(nlp, [2.0]) == [-2.0]
+  @test Matrix(NLPModels.hess(nlp, [2.0])) == fill(2.0, 1, 1)
+  @test NLPModels.hprod(nlp, [2.0], [3.0]) == [6.0]
+  @test !NLPModelsJuMP.MathOptNLPModel(src).meta.minimize
+
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), Percival.percival)
+  MOI.set(opt, MOI.Silent(), true)
+  index_map, _ = MOI.optimize!(opt, JuMP.backend(src))
+  @test MOI.get(opt, MOI.TerminationStatus()) == MOI.LOCALLY_SOLVED
+  @test MOI.get(opt, MOI.ObjectiveValue()) ≈ 4.0 atol = 1e-4
+  @test MOI.get(opt, MOI.VariablePrimal(), index_map[JuMP.index(x)]) ≈ 2.0 atol = 1e-4
+end
+
 @testset "Direct construction and legacy NLP blocks" begin
   src = JuMP.Model()
   x = JuMP.@variable(src)

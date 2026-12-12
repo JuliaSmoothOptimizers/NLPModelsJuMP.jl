@@ -115,7 +115,8 @@ function MOI.optimize!(dest::Optimizer, src::MOI.ModelLike)
     )
   end
   dest.model = _empty_backend_model(dest)
-  nlp, index_map = nlp_model(src, dest.model, dest.ad_backend)
+  # Most solvers of JuliaSmoothOptimizers only support minimization.
+  nlp, index_map = nlp_model(src, dest.model, dest.ad_backend; as_minimization = true)
   options =
     Dict{Symbol, Any}(Symbol(key) => value for (key, value) in dest.options if key != "solver")
   options[:verbose] = dest.silent ? 0 : 1
@@ -168,6 +169,9 @@ end
 
 function MOI.get(optimizer::Optimizer, attr::MOI.ObjectiveValue)
   MOI.check_result_index_bounds(optimizer, attr)
+  if MOI.get(optimizer.model.inner, MOI.ObjectiveSense()) == MOI.MAX_SENSE
+    return -optimizer.stats.objective
+  end
   return optimizer.stats.objective
 end
 
