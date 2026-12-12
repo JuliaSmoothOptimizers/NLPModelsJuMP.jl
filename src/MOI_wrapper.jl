@@ -115,8 +115,7 @@ function MOI.optimize!(dest::Optimizer, src::MOI.ModelLike)
     )
   end
   dest.model = _empty_backend_model(dest)
-  # Most solvers of JuliaSmoothOptimizers only support minimization.
-  nlp, index_map = nlp_model(src, dest.model, dest.ad_backend; as_minimization = true)
+  nlp, index_map = nlp_model(src, dest.model, dest.ad_backend)
   options =
     Dict{Symbol, Any}(Symbol(key) => value for (key, value) in dest.options if key != "solver")
   options[:verbose] = dest.silent ? 0 : 1
