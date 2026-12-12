@@ -3,28 +3,23 @@ import SolverCore
 """
     Optimizer()
 
+Set the `"solver"` attribute to a function `solver(nlp; kwargs...)` that solves
+a `NLPModels.AbstractNLPModel` and returns a
+`SolverCore.GenericExecutionStats`, for instance `Percival.percival`.
+The other `MOI.RawOptimizerAttribute`s are passed to it as keyword arguments.
+
 Set `MOI.AutomaticDifferentiationBackend()` to select the backend that the next
-`MOI.copy_to` will use for the objective and nonlinear constraints.
+`MOI.optimize!` will use for the objective and nonlinear constraints.
 """
 mutable struct Optimizer <: MOI.AbstractOptimizer
   options::Dict{String, Any}
   silent::Bool
-  solver
-  nlp::Union{Nothing, MathOptNLPModel}
   stats::Union{Nothing, SolverCore.GenericExecutionStats}
   ad_backend::LinAD
   model::ModelWithLin
   function Optimizer()
     backend = LinAD(MOI.Nonlinear.SparseReverseMode())
-    return new(
-      Dict{String, Any}(),
-      false,
-      nothing,
-      nothing,
-      nothing,
-      backend,
-      MOI.Nonlinear.model(backend),
-    )
+    return new(Dict{String, Any}(), false, nothing, backend, MOI.Nonlinear.model(backend))
   end
 end
 
@@ -44,9 +39,9 @@ end
 # FIXME return the name of the underlying NLPModel solver
 MOI.get(::Optimizer, ::MOI.SolverName) = "NLPModels"
 
-MOI.is_empty(optimizer::Optimizer) = isnothing(optimizer.solver) && isnothing(optimizer.nlp)
+MOI.is_empty(optimizer::Optimizer) = isnothing(optimizer.stats)
 
-# A populated model may still be in use by the evaluator from the previous copy.
+# A populated model may still be in use by the evaluator from the previous solve.
 function _empty_backend_model(opt::Optimizer)
   if MOI.is_empty(opt.model)
     return opt.model
@@ -56,8 +51,6 @@ end
 
 function MOI.empty!(optimizer::Optimizer)
   optimizer.model = _empty_backend_model(optimizer)
-  optimizer.solver = nothing
-  optimizer.nlp = nothing
   optimizer.stats = nothing
   return
 end
@@ -115,33 +108,19 @@ function MOI.supports_constraint(
   return MOI.supports_constraint(opt.model, F, S)
 end
 
-function MOI.copy_to(dest::Optimizer, src::MOI.ModelLike)
+function MOI.optimize!(dest::Optimizer, src::MOI.ModelLike)
   if !haskey(dest.options, "solver")
     error(
-      "No solver specified, use for instance `using Percival; JuMP.set_attribute(model, \"solver\", PercivalSolver)`",
+      "No solver specified, use for instance `using Percival; JuMP.set_attribute(model, \"solver\", percival)`",
     )
   end
-  model = _empty_backend_model(dest)
-  nlp, index_map = nlp_model(src, model, dest.ad_backend)
-  dest.solver = dest.options["solver"](nlp)
-  dest.model = model
-  dest.nlp = nlp
-  dest.stats = nothing
-  return index_map
-end
-
-function MOI.optimize!(model::Optimizer)
-  options = Dict{Symbol, Any}(
-    Symbol(key) => model.options[key] for key in keys(model.options) if key != "solver"
-  )
-  if model.silent
-    options[:verbose] = 0
-  else
-    options[:verbose] = 1
-  end
-  model.stats = SolverCore.GenericExecutionStats(model.nlp)
-  SolverCore.solve!(model.solver, model.nlp, model.stats; options...)
-  return
+  dest.model = _empty_backend_model(dest)
+  nlp, index_map = nlp_model(src, dest.model, dest.ad_backend)
+  options =
+    Dict{Symbol, Any}(Symbol(key) => value for (key, value) in dest.options if key != "solver")
+  options[:verbose] = dest.silent ? 0 : 1
+  dest.stats = dest.options["solver"](nlp; options...)
+  return index_map, false
 end
 
 function MOI.get(optimizer::Optimizer, ::MOI.SolveTimeSec)

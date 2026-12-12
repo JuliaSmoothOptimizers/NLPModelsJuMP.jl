@@ -6,6 +6,7 @@ import MathOptInterface as MOI
 import NLPModels
 import NLPModelsJuMP
 import Percival
+import SolverCore
 
 mutable struct CustomAD <: MOI.Nonlinear.AbstractAutomaticDifferentiation
   models::Vector{MOI.Nonlinear.Model}
@@ -28,6 +29,18 @@ function MOI.Nonlinear.Evaluator(
   return MOI.Nonlinear.Evaluator(model, MOI.Nonlinear.SparseReverseMode(), vars)
 end
 
+# Records the models it is given instead of solving them.
+struct RecordSolver
+  models::Vector{NLPModels.AbstractNLPModel}
+end
+
+RecordSolver() = RecordSolver(NLPModels.AbstractNLPModel[])
+
+function (solver::RecordSolver)(nlp; kwargs...)
+  push!(solver.models, nlp)
+  return SolverCore.GenericExecutionStats(nlp)
+end
+
 @testset "Custom AD backend" begin
   src = JuMP.Model()
   unused = JuMP.@variable(src)
@@ -44,15 +57,15 @@ end
   @test MOI.supports(opt, attr)
   @test MOI.get(opt, attr) === default
   @test MOI.is_empty(opt)
-  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), Percival.PercivalSolver)
+  recorder = RecordSolver()
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), recorder)
   MOI.set(opt, MOI.Silent(), true)
-  MOI.copy_to(opt, JuMP.backend(src))
-  default_evaluator = opt.nlp.eval
+  MOI.optimize!(opt, JuMP.backend(src))
+  default_evaluator = only(recorder.models).eval
 
   backend = CustomAD()
   MOI.set(opt, attr, backend)
   @test MOI.get(opt, attr) === backend
-  @test opt.nlp.eval === default_evaluator
   for _ = 1:2
     @test MOI.supports(opt, MOI.ObjectiveFunction{MOI.ScalarNonlinearFunction}())
     @test !MOI.supports(opt, MOI.NLPBlock())
@@ -60,25 +73,30 @@ end
     @test MOI.supports_constraint(opt, MOI.VectorAffineFunction{Float64}, MOI.Nonnegatives)
   end
   @test backend.model_calls == 1
-  index_map = MOI.copy_to(opt, JuMP.backend(src))
+  index_map, copied = MOI.optimize!(opt, JuMP.backend(src))
+  @test !copied
   @test !MOI.is_empty(opt)
   @test backend.model_calls == 1
-  @test typeof(opt.nlp.eval) != typeof(default_evaluator)
+  nlp = recorder.models[end]
+  @test typeof(nlp.eval) != typeof(default_evaluator)
   @test length(backend.models) == 1
-  @test NLPModels.obj(opt.nlp, [1.0]) ≈ 1.0
-  @test NLPModels.grad(opt.nlp, [1.0]) ≈ [-2.0]
-  @test NLPModels.cons(opt.nlp, [1.0]) ≈ [exp(1.0) - exp(2.0)]
-  @test Matrix(NLPModels.jac(opt.nlp, [1.0])) ≈ fill(exp(1.0), 1, 1)
-  MOI.optimize!(opt)
+  @test NLPModels.obj(nlp, [1.0]) ≈ 1.0
+  @test NLPModels.grad(nlp, [1.0]) ≈ [-2.0]
+  @test NLPModels.cons(nlp, [1.0]) ≈ [exp(1.0) - exp(2.0)]
+  @test Matrix(NLPModels.jac(nlp, [1.0])) ≈ fill(exp(1.0), 1, 1)
+
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), Percival.percival)
+  index_map, _ = MOI.optimize!(opt, JuMP.backend(src))
+  @test backend.model_calls == 2
   variable = index_map[JuMP.index(x)]
   @test MOI.get(opt, MOI.VariablePrimal(), variable) ≈ 2.0 atol = 1e-4
 
-  first_nlp = opt.nlp
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), recorder)
   JuMP.@objective(src, Min, 3x)
-  MOI.copy_to(opt, JuMP.backend(src))
-  @test backend.model_calls == 2
-  @test NLPModels.obj(opt.nlp, [1.0]) == 3.0
-  @test NLPModels.obj(first_nlp, [1.0]) == 1.0
+  MOI.optimize!(opt, JuMP.backend(src))
+  @test backend.model_calls == 3
+  @test NLPModels.obj(recorder.models[end], [1.0]) == 3.0
+  @test NLPModels.obj(nlp, [1.0]) == 1.0
   MOI.empty!(opt)
   @test MOI.is_empty(opt)
   @test MOI.get(opt, attr) === backend
@@ -200,16 +218,17 @@ end
   backend = CustomAD()
   opt = NLPModelsJuMP.Optimizer()
   MOI.set(opt, MOI.AutomaticDifferentiationBackend(), backend)
-  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), identity)
+  recorder = RecordSolver()
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), recorder)
   @test opt.model isa NLPModelsJuMP.ModelWithLin
-  index_map = MOI.copy_to(opt, JuMP.backend(src))
+  index_map, _ = MOI.optimize!(opt, JuMP.backend(src))
   @test backend.model_calls == 1
   @test length(backend.models) == 1
   @test index_map[JuMP.index(x)] == MOI.VariableIndex(1)
   @test index_map[JuMP.index(interval)] isa typeof(JuMP.index(interval))
   @test index_map[JuMP.index(vector)] isa typeof(JuMP.index(vector))
   @test length(MOI.Utilities.constraint_bounds(opt.model.inner).lower) == 1
-  nlp = opt.nlp
+  nlp = only(recorder.models)
   @test nlp.meta.lin == [1, 2, 3]
   # The source may list the scalar and vector constraint types in either order.
   p = sortperm(nlp.meta.lcon[nlp.meta.lin])
@@ -300,12 +319,14 @@ end
   opt = NLPModelsJuMP.Optimizer()
   @test MOI.supports_constraint(opt, MOI.VectorOfVariables, typeof(oracle))
   MOI.set(opt, MOI.AutomaticDifferentiationBackend(), CustomAD())
-  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), identity)
-  index_map = MOI.copy_to(opt, JuMP.backend(src))
-  @test MOI.is_valid(opt.nlp.eval.model, index_map[JuMP.index(c)])
+  recorder = RecordSolver()
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), recorder)
+  index_map, _ = MOI.optimize!(opt, JuMP.backend(src))
+  opt_nlp = only(recorder.models)
+  @test MOI.is_valid(opt_nlp.eval.model, index_map[JuMP.index(c)])
   u, v = [2.0, 3.0], [1.0, -2.0]
   J = [3.0 2.0; 0.0 6.0]
-  for nlp in (opt.nlp, NLPModelsJuMP.MathOptNLSModel(src, [x]))
+  for nlp in (opt_nlp, NLPModelsJuMP.MathOptNLSModel(src, [x]))
     @test nlp.meta.lcon == oracle.l
     @test nlp.meta.ucon == oracle.u
     @test NLPModels.cons(nlp, u) == [6.0, 9.0]
@@ -319,7 +340,8 @@ end
 
 @testset "MOI bridges vector quadratics for the optimizer" begin
   opt = NLPModelsJuMP.Optimizer()
-  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), identity)
+  recorder = RecordSolver()
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), recorder)
   bridged = MOI.instantiate(() -> opt; with_bridge_type = Float64)
   model = JuMP.direct_model(bridged)
   x = JuMP.@variable(model)
@@ -328,9 +350,10 @@ end
   @test MOI.supports_constraint(bridged, F, MOI.Nonpositives)
   ci = JuMP.@constraint(model, [x^2 - 4] in MOI.Nonpositives(1))
   @test MOI.Bridges.is_bridged(bridged, JuMP.index(ci))
-  MOI.Utilities.attach_optimizer(bridged.model)
-  @test opt.nlp.meta.ucon == [4.0]
-  @test NLPModels.cons(opt.nlp, [3.0]) == [9.0]
+  MOI.optimize!(bridged)
+  nlp = only(recorder.models)
+  @test nlp.meta.ucon == [4.0]
+  @test NLPModels.cons(nlp, [3.0]) == [9.0]
 end
 
 @testset "Quadratic objective and scalar quadratic constraints" begin
@@ -362,15 +385,17 @@ end
   ci = MOI.add_constraint(src, f, MOI.Interval(3.0, 5.0))
   MOI.set(src, MOI.ConstraintDualStart(), ci, 0.25)
   opt = NLPModelsJuMP.Optimizer()
-  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), identity)
-  index_map = MOI.copy_to(opt, src)
+  recorder = RecordSolver()
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), recorder)
+  index_map, _ = MOI.optimize!(opt, src)
   inner = opt.model.inner
   @test MOI.is_valid(inner, index_map[ci])
   @test MOI.get(inner, MOI.ConstraintDualStart(), index_map[ci]) == 0.25
   @test MOI.get(inner, MOI.ConstraintFunction(), index_map[ci]).constant == 1.0
-  @test opt.nlp.meta.lcon == [3.0]
-  @test opt.nlp.meta.ucon == [5.0]
-  @test NLPModels.cons(opt.nlp, [3.0]) == [19.0]
+  nlp = only(recorder.models)
+  @test nlp.meta.lcon == [3.0]
+  @test nlp.meta.ucon == [5.0]
+  @test NLPModels.cons(nlp, [3.0]) == [19.0]
 end
 
 @testset "Unbridged vector quadratic constraints" begin
@@ -381,8 +406,8 @@ end
   err = MOI.UnsupportedConstraint{MOI.VectorQuadraticFunction{Float64}, MOI.Nonpositives}
   opt = NLPModelsJuMP.Optimizer()
   @test_throws err MOI.add_constraint(opt, JuMP.moi_function(f), set)
-  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), identity)
-  @test_throws err MOI.copy_to(opt, JuMP.backend(src))
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), RecordSolver())
+  @test_throws err MOI.optimize!(opt, JuMP.backend(src))
   @test_throws err NLPModelsJuMP.MathOptNLPModel(src)
   @test_throws err NLPModelsJuMP.MathOptNLSModel(src, [x])
 end
