@@ -196,14 +196,15 @@ function MOI.get(optimizer::Optimizer, attr::MOI.ObjectiveValue)
 end
 
 function MOI.get(optimizer::Optimizer, attr::MOI.PrimalStatus)
-  if attr.result_index > MOI.get(optimizer, MOI.ResultCount())
+  stats = optimizer.stats
+  if attr.result_index != 1 || isnothing(stats) || !stats.solution_reliable
     return MOI.NO_SOLUTION
-  elseif MOI.get(optimizer, MOI.TerminationStatus()) == MOI.LOCALLY_SOLVED
+  elseif stats.status == :first_order
     return MOI.FEASIBLE_POINT
-  else
-    # TODO
-    return MOI.UNKNOWN_RESULT_STATUS
+  elseif stats.status == :infeasible
+    return MOI.INFEASIBLE_POINT
   end
+  return MOI.UNKNOWN_RESULT_STATUS
 end
 
 function _dual_status(meta, stats)

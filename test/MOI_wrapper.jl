@@ -35,9 +35,6 @@ function test_runtests()
     model,
     config,
     exclude = [
-      # PrimalStatus is UNKNOWN_RESULT_STATUS for locally infeasible problems.
-      r"test_conic_NormInfinityCone_INFEASIBLE$",
-      r"test_conic_NormOneCone_INFEASIBLE$",
       # NLPModelsIpopt reports Diverging_Iterates as :unknown.
       r"test_linear_DUAL_INFEASIBLE$",
       r"test_linear_DUAL_INFEASIBLE_2$",
@@ -66,6 +63,7 @@ function test_constraint_duals()
     f = sum(weights .* x)
     JuMP.set_objective(model, sense, sense == MOI.MIN_SENSE ? f : -f)
     JuMP.optimize!(model)
+    @test JuMP.primal_status(model; result = 2) == MOI.NO_SOLUTION
     @test JuMP.dual_status(model) == MOI.FEASIBLE_POINT
     @test JuMP.dual_status(model; result = 2) == MOI.NO_SOLUTION
     @test JuMP.dual(lower) ≈ 1.0
@@ -106,6 +104,7 @@ function test_oracle_duals()
   MOI.set(opt, MOI.RawOptimizerAttribute("solver"), dual_only)
   indices, _ = MOI.optimize!(opt, JuMP.backend(src))
   ci = indices[JuMP.index(c)]
+  @test MOI.get(opt, MOI.PrimalStatus()) == MOI.NO_SOLUTION
   @test MOI.get(opt, MOI.LagrangeMultiplier(), ci) == [-2.0, -4.0]
   @test_throws MOI.GetAttributeNotAllowed MOI.get(opt, MOI.ConstraintDual(), ci)
 
