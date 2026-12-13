@@ -48,6 +48,10 @@ function MOI.set(
   return
 end
 
+function MOI.get(optimizer::Optimizer, attr::MOI.ListOfSupportedNonlinearOperators)
+  return MOI.get(optimizer.model.inner, attr)
+end
+
 function MOI.get(optimizer::Optimizer, ::MOI.SolverName)
   solver = get(optimizer.options, "solver", nothing)
   if isnothing(solver)
