@@ -60,9 +60,7 @@ end
 MOI.is_empty(optimizer::Optimizer) = isnothing(optimizer.stats)
 
 function MOI.empty!(optimizer::Optimizer)
-  if !MOI.is_empty(optimizer.model)
-    optimizer.model = MOI.Nonlinear.model(optimizer.ad_backend)
-  end
+  MOI.empty!(optimizer.model)
   optimizer.stats = nothing
   optimizer.dual_status = MOI.NO_SOLUTION
   return

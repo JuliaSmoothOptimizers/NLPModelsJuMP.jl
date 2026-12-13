@@ -104,14 +104,14 @@ end
 
   MOI.set(opt, MOI.RawOptimizerAttribute("solver"), Percival.percival)
   index_map, _ = MOI.optimize!(opt, JuMP.backend(src))
-  @test backend.model_calls == 2
+  @test backend.model_calls == 1
   variable = index_map[JuMP.index(x)]
   @test MOI.get(opt, MOI.VariablePrimal(), variable) ≈ 2.0 atol = 1e-4
 
   MOI.set(opt, MOI.RawOptimizerAttribute("solver"), recorder)
   JuMP.@objective(src, Min, 3x)
   MOI.optimize!(opt, JuMP.backend(src))
-  @test backend.model_calls == 3
+  @test backend.model_calls == 1
   @test NLPModels.obj(recorder.model, [1.0]) == 3.0
   MOI.empty!(opt)
   @test MOI.is_empty(opt)
@@ -283,6 +283,9 @@ end
   @test NLPModels.cons_lin(nlp, [2.0, 3.0])[p] == [-3.0, 4.0, -1.0]
   @test Matrix(NLPModels.jac_lin(nlp, [2.0, 3.0]))[p, :] == [0 -1; 2 0; 1 -1]
   @test NLPModels.cons_nln(nlp, [2.0, 3.0]) ≈ [sin(2.0)]
+  MOI.empty!(opt)
+  @test MOI.is_empty(opt.model)
+  @test backend.model_calls == 1
 end
 
 @testset "Quadratic rows in the backend evaluator" begin
