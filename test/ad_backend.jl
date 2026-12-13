@@ -102,6 +102,30 @@ end
   @test MOI.get(opt, attr) === backend
 end
 
+@testset "Maximization through the optimizer" begin
+  src = JuMP.Model()
+  x = JuMP.@variable(src, start = 1.0)
+  JuMP.@objective(src, Max, 5 - (x - 3)^2)
+  JuMP.@constraint(src, x <= 2)
+  opt = NLPModelsJuMP.Optimizer()
+  recorder = RecordSolver()
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), recorder)
+  MOI.optimize!(opt, JuMP.backend(src))
+  nlp = only(recorder.models)
+  @test nlp.meta.minimize
+  @test NLPModels.obj(nlp, [2.0]) == -4.0
+  @test NLPModels.grad(nlp, [2.0]) == [-2.0]
+  @test Matrix(NLPModels.hess(nlp, [2.0])) == fill(2.0, 1, 1)
+  @test NLPModels.hprod(nlp, [2.0], [3.0]) == [6.0]
+
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), Percival.percival)
+  MOI.set(opt, MOI.Silent(), true)
+  index_map, _ = MOI.optimize!(opt, JuMP.backend(src))
+  @test MOI.get(opt, MOI.TerminationStatus()) == MOI.LOCALLY_SOLVED
+  @test MOI.get(opt, MOI.ObjectiveValue()) ≈ 4.0 atol = 1e-4
+  @test MOI.get(opt, MOI.VariablePrimal(), index_map[JuMP.index(x)]) ≈ 2.0 atol = 1e-4
+end
+
 @testset "Direct construction and legacy NLP blocks" begin
   src = JuMP.Model()
   x = JuMP.@variable(src)
@@ -136,10 +160,11 @@ end
   backend = CustomAD()
   nlp = NLPModelsJuMP.MathOptNLPModel(model; backend)
   @test length(backend.models) == 1
-  @test !nlp.meta.minimize
-  @test NLPModels.obj(nlp, [2.0]) == 4.0
-  @test NLPModels.grad(nlp, [2.0]) == [4.0]
-  @test NLPModels.hprod(nlp, [2.0], [1.0]) == [-12.0]
+  # Maximization problems are converted to minimization.
+  @test nlp.meta.minimize
+  @test NLPModels.obj(nlp, [2.0]) == -4.0
+  @test NLPModels.grad(nlp, [2.0]) == [-4.0]
+  @test NLPModels.hprod(nlp, [2.0], [1.0]) == [12.0]
   nls = NLPModelsJuMP.MathOptNLSModel(model, [sin(x)]; backend = MOI.Nonlinear.SymbolicMode())
   @test NLPModels.obj(nls, [2.0]) ≈ sin(2.0)^2 / 2
   JuMP.set_objective_sense(model, MOI.FEASIBILITY_SENSE)
@@ -159,13 +184,13 @@ end
   JuMP.@objective(src, Max, sin(x))
   JuMP.@constraint(src, exp(x) >= 1)
   nlp = NLPModelsJuMP.MathOptNLPModel(src; backend = MOI.Nonlinear.SymbolicMode())
-  @test !nlp.meta.minimize
-  @test NLPModels.obj(nlp, [1.0]) ≈ sin(1.0)
+  @test nlp.meta.minimize
+  @test NLPModels.obj(nlp, [1.0]) ≈ -sin(1.0)
   @test nlp.meta.hess_available
   @test !nlp.meta.hprod_available
   @test !nlp.meta.jprod_available
   @test !nlp.meta.jtprod_available
-  @test Matrix(NLPModels.hess(nlp, [1.0])) ≈ fill(-sin(1.0), 1, 1)
+  @test Matrix(NLPModels.hess(nlp, [1.0])) ≈ fill(sin(1.0), 1, 1)
 end
 
 @testset "Least squares with nonlinear constraints" begin

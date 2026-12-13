@@ -168,6 +168,9 @@ end
 
 function MOI.get(optimizer::Optimizer, attr::MOI.ObjectiveValue)
   MOI.check_result_index_bounds(optimizer, attr)
+  if MOI.get(optimizer.model.inner, MOI.ObjectiveSense()) == MOI.MAX_SENSE
+    return -optimizer.stats.objective
+  end
   return optimizer.stats.objective
 end
 

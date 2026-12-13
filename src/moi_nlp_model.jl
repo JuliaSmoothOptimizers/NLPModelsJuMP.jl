@@ -17,6 +17,7 @@ end
 Construct a `MathOptNLPModel` from a `JuMP` model. The `backend` selects the
 model and evaluator for the objective and for quadratic and nonlinear constraints.
 Linear constraint rows come first, followed by the rows in the backend model’s order.
+A maximization problem is converted to the minimization of the opposite objective.
 
 `hessian` should be set to `false` for multivariate user-defined functions registered without hessian.
 """
@@ -65,8 +66,11 @@ function nlp_model(
     MOI.set(inner, MOI.ObjectiveFunction{typeof(f)}(), f)
     objective_type = typeof(f)
   end
-  # NLPModelMeta stores the original sense. The evaluator returns the objective as written.
-  MOI.set(inner, MOI.ObjectiveSense(), MOI.MIN_SENSE)
+  # Most solvers of JuliaSmoothOptimizers only support minimization. As for Ipopt, the
+  # evaluator keeps `MAX_SENSE` so that it returns the opposite objective.
+  if sense != MOI.MAX_SENSE
+    MOI.set(inner, MOI.ObjectiveSense(), MOI.MIN_SENSE)
+  end
   bounds = MOI.Utilities.variable_bounds(inner)
   nvar = length(bounds.lower)
   x0 = zeros(nvar)
@@ -105,7 +109,7 @@ function nlp_model(
     lin = collect(1:nlin),
     lin_nnzj = lin_nnzj,
     nln_nnzj = nlcon.nnzj,
-    minimize = sense != MOI.MAX_SENSE,
+    minimize = true,
     islp = objective_type <: Union{Nothing, VI, SAF} && nlin == ncon,
     name = name,
     jprod_available = jac_products,
