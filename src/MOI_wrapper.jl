@@ -36,8 +36,14 @@ function MOI.set(
   return
 end
 
-# FIXME return the name of the underlying NLPModel solver
-MOI.get(::Optimizer, ::MOI.SolverName) = "NLPModels"
+function MOI.get(optimizer::Optimizer, ::MOI.SolverName)
+  solver = get(optimizer.options, "solver", nothing)
+  if isnothing(solver)
+    return "NLPModels with unspecified solver"
+  end
+  name = applicable(nameof, solver) ? nameof(solver) : nameof(typeof(solver))
+  return "NLPModels with $name"
+end
 
 MOI.is_empty(optimizer::Optimizer) = isnothing(optimizer.stats)
 

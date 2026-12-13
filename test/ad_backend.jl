@@ -41,6 +41,23 @@ function (solver::RecordSolver)(nlp; kwargs...)
   return SolverCore.GenericExecutionStats(nlp)
 end
 
+@testset "Solver name" begin
+  opt = NLPModelsJuMP.Optimizer()
+  attr = MOI.RawOptimizerAttribute("solver")
+  @test MOI.get(opt, MOI.SolverName()) == "NLPModels with unspecified solver"
+
+  MOI.set(opt, attr, RecordSolver())
+  @test MOI.get(opt, MOI.SolverName()) == "NLPModels with RecordSolver"
+  src = JuMP.Model()
+  x = JuMP.@variable(src)
+  JuMP.@objective(src, Min, x^2)
+  MOI.optimize!(opt, JuMP.backend(src))
+  @test MOI.get(opt, MOI.SolverName()) == "NLPModels with RecordSolver"
+
+  MOI.set(opt, attr, Percival.percival)
+  @test MOI.get(opt, MOI.SolverName()) == "NLPModels with percival"
+end
+
 @testset "Custom AD backend" begin
   src = JuMP.Model()
   unused = JuMP.@variable(src)
