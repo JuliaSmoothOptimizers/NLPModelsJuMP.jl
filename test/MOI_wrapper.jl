@@ -13,6 +13,8 @@ function test_runtests()
   MOI.set(model, MOI.RawOptimizerAttribute("solver"), ipopt)
   # Drop the redundant equality 0 == 0 in test_linear_VectorAffineFunction_empty_row.
   MOI.set(model, MOI.RawOptimizerAttribute("dependency_detector"), "mumps")
+  # With MUMPS scaling, the iterates diverge on ARM64 in test_linear_transform.
+  MOI.set(model, MOI.RawOptimizerAttribute("mumps_scaling"), 0)
   MOI.set(model, MOI.Silent(), true) # comment this to enable output
   config = MOI.Test.Config(
     atol = 1e-4,
