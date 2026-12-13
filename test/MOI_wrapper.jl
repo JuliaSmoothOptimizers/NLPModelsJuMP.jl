@@ -31,17 +31,19 @@ function test_runtests()
       MOI.DualObjectiveValue,
     ],
   )
-  MOI.Test.runtests(
-    model,
-    config,
-    exclude = [
-      # NLPModelsIpopt reports Diverging_Iterates as :unknown.
-      r"test_linear_DUAL_INFEASIBLE$",
-      r"test_linear_DUAL_INFEASIBLE_2$",
-      r"test_solve_TerminationStatus_DUAL_INFEASIBLE$",
-    ],
-  )
+  MOI.Test.runtests(model, config)
   return
+end
+
+function test_norm_limit()
+  model = JuMP.Model(NLPModelsJuMP.Optimizer)
+  JuMP.set_optimizer_attribute(model, "solver", ipopt)
+  JuMP.set_optimizer_attribute(model, "diverging_iterates_tol", 1.0)
+  JuMP.@variable(model, x, start = 0.0)
+  JuMP.@objective(model, Min, (x - 6)^4)
+  JuMP.optimize!(model)
+  @test JuMP.termination_status(model) == MOI.NORM_LIMIT
+  @test JuMP.raw_status(model) == SolverCore.STATUSES[:norm_limit]
 end
 
 function test_constraint_duals()
