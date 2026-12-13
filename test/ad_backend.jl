@@ -5,8 +5,9 @@ import JuMP
 import MathOptInterface as MOI
 import NLPModels
 import NLPModelsJuMP
-import Percival
 import SolverCore
+
+include("ipopt.jl")
 
 mutable struct CustomAD <: MOI.Nonlinear.AbstractAutomaticDifferentiation
   models::Vector{MOI.Nonlinear.Model}
@@ -54,8 +55,8 @@ end
   MOI.optimize!(opt, JuMP.backend(src))
   @test MOI.get(opt, MOI.SolverName()) == "NLPModels with RecordSolver"
 
-  MOI.set(opt, attr, Percival.percival)
-  @test MOI.get(opt, MOI.SolverName()) == "NLPModels with percival"
+  MOI.set(opt, attr, ipopt)
+  @test MOI.get(opt, MOI.SolverName()) == "NLPModels with ipopt"
 end
 
 @testset "Custom AD backend" begin
@@ -102,7 +103,7 @@ end
   @test NLPModels.cons(nlp, [1.0]) ≈ [exp(1.0) - exp(2.0)]
   @test Matrix(NLPModels.jac(nlp, [1.0])) ≈ fill(exp(1.0), 1, 1)
 
-  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), Percival.percival)
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), ipopt)
   index_map, _ = MOI.optimize!(opt, JuMP.backend(src))
   @test backend.model_calls == 1
   variable = index_map[JuMP.index(x)]
@@ -134,7 +135,7 @@ end
   @test Matrix(NLPModels.hess(nlp, [2.0])) == fill(2.0, 1, 1)
   @test NLPModels.hprod(nlp, [2.0], [3.0]) == [6.0]
 
-  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), Percival.percival)
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), ipopt)
   MOI.set(opt, MOI.Silent(), true)
   index_map, _ = MOI.optimize!(opt, JuMP.backend(src))
   @test MOI.get(opt, MOI.TerminationStatus()) == MOI.LOCALLY_SOLVED

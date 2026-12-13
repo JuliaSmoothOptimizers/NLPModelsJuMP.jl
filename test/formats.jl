@@ -2,12 +2,13 @@ module TestFormats
 
 using Test
 using JuMP
-import JSOSolvers
 import MathOptInterface as MOI
 import NLPModels
 import NLPModelsJuMP
 
-NLPModelsJuMP.model_format(::typeof(JSOSolvers.trunk)) = NLPModelsJuMP.NLSFormat()
+include("ipopt.jl")
+
+NLPModelsJuMP.model_format(::typeof(ipopt)) = NLPModelsJuMP.NLSFormat()
 
 function runtests()
   for name in names(@__MODULE__; all = true)
@@ -22,13 +23,13 @@ end
 
 function test_default_format()
   @test NLPModelsJuMP.model_format(nothing) == NLPModelsJuMP.NLPFormat()
-  @test NLPModelsJuMP.model_format(JSOSolvers.trunk) == NLPModelsJuMP.NLSFormat()
+  @test NLPModelsJuMP.model_format(ipopt) == NLPModelsJuMP.NLSFormat()
   return
 end
 
 function _nls_model()
   model = Model(NLPModelsJuMP.Optimizer)
-  set_attribute(model, "solver", JSOSolvers.trunk)
+  set_attribute(model, "solver", ipopt)
   set_silent(model)
   @variable(model, x, start = 0.5)
   @variable(model, y, start = 0.5)
