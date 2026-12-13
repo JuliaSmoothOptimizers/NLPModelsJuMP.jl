@@ -11,7 +11,8 @@ To expose dual solutions, the solver must report constraint multipliers in the
 NLPModels convention `f + yᵀc` and mark the corresponding multipliers as reliable.
 
 Set `MOI.AutomaticDifferentiationBackend()` to select the backend that the next
-`MOI.optimize!` will use for the objective and nonlinear constraints.
+`MOI.optimize!` will use for the objective and nonlinear constraints. Setting the
+solver or the AD backend clears the previous solution.
 """
 mutable struct Optimizer <: MOI.AbstractOptimizer
   options::Dict{String, Any}
@@ -19,7 +20,6 @@ mutable struct Optimizer <: MOI.AbstractOptimizer
   stats::Union{Nothing, SolverCore.GenericExecutionStats}
   ad_backend::LinAD
   model::ModelWithLin
-  result_model::Union{Nothing, ModelWithLin}
   dual_status::MOI.ResultStatusCode
   function Optimizer()
     backend = LinAD(MOI.Nonlinear.SparseReverseMode())
@@ -29,7 +29,6 @@ mutable struct Optimizer <: MOI.AbstractOptimizer
       nothing,
       backend,
       MOI.Nonlinear.model(backend),
-      nothing,
       MOI.NO_SOLUTION,
     )
   end
@@ -45,6 +44,7 @@ function MOI.set(
   ad = LinAD(backend)
   optimizer.model = MOI.Nonlinear.model(ad)
   optimizer.ad_backend = ad
+  MOI.empty!(optimizer)
   return
 end
 
@@ -60,12 +60,10 @@ end
 MOI.is_empty(optimizer::Optimizer) = isnothing(optimizer.stats)
 
 function MOI.empty!(optimizer::Optimizer)
-  # A populated model may still be in use by the evaluator from the previous solve.
   if !MOI.is_empty(optimizer.model)
     optimizer.model = MOI.Nonlinear.model(optimizer.ad_backend)
   end
   optimizer.stats = nothing
-  optimizer.result_model = nothing
   optimizer.dual_status = MOI.NO_SOLUTION
   return
 end
@@ -75,6 +73,9 @@ end
 ###
 
 function MOI.set(optimizer::Optimizer, param::MOI.RawOptimizerAttribute, value)
+  if param.name == "solver"
+    MOI.empty!(optimizer)
+  end
   return optimizer.options[param.name] = value
 end
 
@@ -136,7 +137,6 @@ function MOI.optimize!(dest::Optimizer, src::MOI.ModelLike)
     Dict{Symbol, Any}(Symbol(key) => value for (key, value) in dest.options if key != "solver")
   options[:verbose] = dest.silent ? 0 : 1
   dest.stats = solver(nlp; options...)
-  dest.result_model = dest.model
   dest.dual_status = _dual_status(nlp, dest.stats)
   return index_map, false
 end
@@ -186,7 +186,7 @@ end
 
 function MOI.get(optimizer::Optimizer, attr::MOI.ObjectiveValue)
   MOI.check_result_index_bounds(optimizer, attr)
-  if MOI.get(optimizer.result_model.inner, MOI.ObjectiveSense()) == MOI.MAX_SENSE
+  if MOI.get(optimizer.model.inner, MOI.ObjectiveSense()) == MOI.MAX_SENSE
     return -optimizer.stats.objective
   end
   return optimizer.stats.objective
@@ -233,7 +233,7 @@ function _row_dual(opt::Optimizer, attr, ci)
   if !opt.stats.multipliers_reliable
     throw(MOI.GetAttributeNotAllowed(attr, "The solver did not return constraint multipliers."))
   end
-  return -opt.stats.multipliers[MOI.Utilities.rows(opt.result_model, ci)]
+  return -opt.stats.multipliers[MOI.Utilities.rows(opt.model, ci)]
 end
 
 function MOI.get(opt::Optimizer, attr::MOI.ConstraintDual, ci::MOI.ConstraintIndex)
@@ -263,24 +263,24 @@ const _OracleConstraint =
 
 function MOI.get(opt::Optimizer, attr::MOI.LagrangeMultiplier, ci::_OracleConstraint)
   MOI.check_result_index_bounds(opt, attr)
-  MOI.throw_if_not_valid(opt.result_model.inner, ci)
+  MOI.throw_if_not_valid(opt.model.inner, ci)
   return _row_dual(opt, attr, ci)
 end
 
 function MOI.get(opt::Optimizer, attr::MOI.ConstraintPrimal, ci::_OracleConstraint)
   MOI.check_result_index_bounds(opt, attr)
-  MOI.throw_if_not_valid(opt.result_model.inner, ci)
+  MOI.throw_if_not_valid(opt.model.inner, ci)
   if !opt.stats.solution_reliable
     throw(MOI.GetAttributeNotAllowed(attr, "The solver did not return a primal point."))
   end
-  f = MOI.get(opt.result_model.inner, MOI.ConstraintFunction(), ci)
+  f = MOI.get(opt.model.inner, MOI.ConstraintFunction(), ci)
   return MOI.get.(opt, MOI.VariablePrimal(attr.result_index), f.variables)
 end
 
 function MOI.get(opt::Optimizer, attr::MOI.ConstraintDual, ci::_OracleConstraint)
   λ = MOI.get(opt, MOI.LagrangeMultiplier(attr.result_index), ci)
   x = MOI.get(opt, MOI.ConstraintPrimal(attr.result_index), ci)
-  set = MOI.get(opt.result_model.inner, MOI.ConstraintSet(), ci)
+  set = MOI.get(opt.model.inner, MOI.ConstraintSet(), ci)
   jacobian = zeros(length(set.jacobian_structure))
   set.eval_jacobian(jacobian, x)
   dual = zeros(length(x))

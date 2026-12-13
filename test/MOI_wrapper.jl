@@ -133,9 +133,11 @@ function test_oracle_duals()
   @test_throws MOI.GetAttributeNotAllowed MOI.get(opt, MOI.ConstraintDual(), ci)
 
   MOI.set(opt, MOI.RawOptimizerAttribute("solver"), _ipopt)
+  @test MOI.get(opt, MOI.ResultCount()) == 0
+  @test MOI.get(opt, MOI.DualStatus()) == MOI.NO_SOLUTION
+  @test_throws MOI.ResultIndexBoundsError MOI.get(opt, MOI.ConstraintDual(), ci)
   indices, _ = MOI.optimize!(opt, JuMP.backend(src))
   ci = indices[JuMP.index(c)]
-  MOI.set(opt, MOI.AutomaticDifferentiationBackend(), MOI.Nonlinear.SymbolicMode())
   @test MOI.get(opt, MOI.ConstraintPrimal(), ci) ≈ [2.0, 1.0, 1.0] atol = 1e-6
   @test MOI.get(opt, MOI.LagrangeMultiplier(), ci) ≈ [-2.0, -4.0] atol = 1e-6
   @test MOI.get(opt, MOI.ConstraintDual(), ci) ≈ [-12.0, -6.0, -4.0] atol = 1e-6
@@ -143,6 +145,14 @@ function test_oracle_duals()
     @test_throws MOI.InvalidIndex MOI.get(opt, attr, typeof(ci)(ci.value + 1))
   end
   for attr in (MOI.ConstraintPrimal(2), MOI.ConstraintDual(2), MOI.LagrangeMultiplier(2))
+    @test_throws MOI.ResultIndexBoundsError MOI.get(opt, attr, ci)
+  end
+
+  MOI.set(opt, MOI.AutomaticDifferentiationBackend(), MOI.Nonlinear.SymbolicMode())
+  @test MOI.get(opt, MOI.ResultCount()) == 0
+  @test MOI.get(opt, MOI.TerminationStatus()) == MOI.OPTIMIZE_NOT_CALLED
+  @test MOI.get(opt, MOI.DualStatus()) == MOI.NO_SOLUTION
+  for attr in (MOI.ConstraintPrimal(), MOI.ConstraintDual(), MOI.LagrangeMultiplier())
     @test_throws MOI.ResultIndexBoundsError MOI.get(opt, attr, ci)
   end
 end
