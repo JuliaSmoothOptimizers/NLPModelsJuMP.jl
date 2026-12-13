@@ -26,6 +26,31 @@ function test_default_format()
   return
 end
 
+struct ComplementarityFormat <: NLPModelsJuMP.AbstractFormat end
+
+function complementarity_solver end
+NLPModelsJuMP.model_format(::typeof(complementarity_solver)) = ComplementarityFormat()
+function NLPModelsJuMP.supports_constraint(
+  ::ComplementarityFormat,
+  model,
+  ::Type{MOI.VectorOfVariables},
+  ::Type{MOI.Complements},
+)
+  return true
+end
+
+function test_format_constraints()
+  opt = NLPModelsJuMP.Optimizer()
+  F, S = MOI.VectorOfVariables, MOI.Complements
+  @test !MOI.supports_constraint(opt, F, S)
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), complementarity_solver)
+  @test MOI.supports_constraint(opt, F, S)
+  @test MOI.supports_constraint(opt, MOI.VariableIndex, MOI.GreaterThan{Float64})
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), JSOSolvers.trunk)
+  @test !MOI.supports_constraint(opt, F, S)
+  return
+end
+
 function _nls_model()
   model = Model(NLPModelsJuMP.Optimizer)
   set_attribute(model, "solver", JSOSolvers.trunk)

@@ -119,7 +119,8 @@ function MOI.supports_constraint(
   F::Type{<:MOI.AbstractFunction},
   S::Type{<:MOI.AbstractSet},
 )
-  return MOI.supports_constraint(opt.model, F, S)
+  format = model_format(get(opt.options, "solver", nothing))
+  return supports_constraint(format, opt.model, F, S)
 end
 
 function MOI.optimize!(dest::Optimizer, src::MOI.ModelLike)

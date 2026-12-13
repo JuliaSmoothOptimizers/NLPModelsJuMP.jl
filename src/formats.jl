@@ -22,6 +22,17 @@ NLPModelsJuMP.model_format(::typeof(my_solver)) = NLPModelsJuMP.NLSFormat()
 model_format(::Any) = NLPFormat()
 
 """
+    supports_constraint(format::AbstractFormat, model, F, S)
+
+Return whether the format can copy a constraint of function type `F` in set type
+`S`. By default, ask the selected AD backend's model. Formats that handle their
+own constraints can specialize this method for those function and set types.
+"""
+function supports_constraint(::AbstractFormat, model, F, S)
+  return MOI.supports_constraint(model, F, S)
+end
+
+"""
     nlp_model(format::AbstractFormat, src::MOI.ModelLike, dest::ModelWithLin, backend::LinAD)
 
 Copy `src` into `dest`, an empty `MOI.Nonlinear.model(backend)`, and return the
