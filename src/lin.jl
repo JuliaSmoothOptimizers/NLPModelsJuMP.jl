@@ -14,10 +14,14 @@ end
 struct LinearConstraints
   jacobian::COO
   bounds::MOI.Utilities.Hyperrectangle{Float64}
+  vector_rows::Vector{UnitRange{Int}}
 end
 
-LinearConstraints() =
-  LinearConstraints(COO(Int[], Int[], Float64[]), MOI.Utilities.Hyperrectangle{Float64}())
+LinearConstraints() = LinearConstraints(
+  COO(Int[], Int[], Float64[]),
+  MOI.Utilities.Hyperrectangle{Float64}(),
+  UnitRange{Int}[],
+)
 
 """
 A copy destination that stores affine constraint rows separately from the inner
@@ -34,7 +38,9 @@ function MOI.Nonlinear.model(backend::LinAD)
 end
 
 function MOI.is_empty(model::ModelWithLin)
-  return isempty(model.lincon.bounds.lower) && MOI.is_empty(model.inner)
+  return isempty(model.lincon.bounds.lower) &&
+         isempty(model.lincon.vector_rows) &&
+         MOI.is_empty(model.inner)
 end
 
 function MOI.supports(model::ModelWithLin, attr::MOI.AbstractModelAttribute)
@@ -49,6 +55,18 @@ function MOI.supports_constraint(
   S::Type{<:MOI.AbstractSet},
 )
   return _linear_rows(F, S) || MOI.supports_constraint(model.inner, F, S)
+end
+
+function MOI.Utilities.rows(::ModelWithLin, ci::MOI.ConstraintIndex{SAF, <:ALS})
+  return ci.value
+end
+
+function MOI.Utilities.rows(model::ModelWithLin, ci::MOI.ConstraintIndex{VAF, <:VLS})
+  return model.lincon.vector_rows[ci.value]
+end
+
+function MOI.Utilities.rows(model::ModelWithLin, ci::MOI.ConstraintIndex)
+  return length(model.lincon.bounds.lower) .+ MOI.Utilities.rows(model.inner, ci)
 end
 
 function MOI.copy_to(dest::ModelWithLin, src::MOI.ModelLike)
@@ -67,8 +85,8 @@ end
 
 function _append_linear_constraints!(lincon, src, index_map, ::Type{F}, ::Type{S}) where {F, S}
   jacobian, bounds = lincon.jacobian, lincon.bounds
-  for (i, ci) in enumerate(MOI.get(src, MOI.ListOfConstraintIndices{F, S}()))
-    index_map[ci] = MOI.ConstraintIndex{F, S}(i)
+  for ci in MOI.get(src, MOI.ListOfConstraintIndices{F, S}())
+    first_row = length(bounds.lower) + 1
     f = MOI.get(src, MOI.ConstraintFunction(), ci)
     set = MOI.get(src, MOI.ConstraintSet(), ci)
     for (row, scalar_set) in _scalar_rows(f, set)
@@ -80,6 +98,12 @@ function _append_linear_constraints!(lincon, src, index_map, ::Type{F}, ::Type{S
         push!(jacobian.cols, index_map[term.variable].value)
         push!(jacobian.vals, term.coefficient)
       end
+    end
+    if F == SAF
+      index_map[ci] = typeof(ci)(first_row)
+    else
+      push!(lincon.vector_rows, first_row:length(bounds.lower))
+      index_map[ci] = typeof(ci)(length(lincon.vector_rows))
     end
   end
   return

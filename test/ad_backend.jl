@@ -238,7 +238,7 @@ end
   JuMP.delete(src, unused)
   interval = JuMP.@constraint(src, 2 <= x - y <= 4)
   vector = JuMP.@constraint(src, [2x + 3, 5 - y] in MOI.Nonnegatives(2))
-  JuMP.@constraint(src, sin(x) <= 0)
+  nonlinear = JuMP.@constraint(src, sin(x) <= 0)
 
   backend = CustomAD()
   opt = NLPModelsJuMP.Optimizer()
@@ -254,6 +254,11 @@ end
   @test index_map[JuMP.index(vector)] isa typeof(JuMP.index(vector))
   @test length(MOI.Utilities.constraint_bounds(opt.model.inner).lower) == 1
   nlp = only(recorder.models)
+  scalar_row = MOI.Utilities.rows(opt.model, index_map[JuMP.index(interval)])
+  vector_rows = MOI.Utilities.rows(opt.model, index_map[JuMP.index(vector)])
+  @test nlp.meta.lcon[scalar_row] == 2.0
+  @test nlp.meta.lcon[vector_rows] == [-3.0, -5.0]
+  @test MOI.Utilities.rows(opt.model, index_map[JuMP.index(nonlinear)]) == 4
   @test nlp.meta.lin == [1, 2, 3]
   # The source may list the scalar and vector constraint types in either order.
   p = sortperm(nlp.meta.lcon[nlp.meta.lin])
