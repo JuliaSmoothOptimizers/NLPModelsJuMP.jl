@@ -3,29 +3,23 @@ module TestMOI
 using Test
 import JuMP
 import MathOptInterface as MOI
-import NLPModelsIpopt
 import NLPModelsJuMP
-import NLPModelsModifiers
-import Percival
 import SolverCore
 
-# Percival needs Hessian-vector products for its subproblems. Without general
-# constraints, `percival` calls `tron` on the original model directly.
-function _subproblem_modifier(subproblem)
-  model = subproblem isa Percival.AugLagModel ? subproblem.model : subproblem
-  if model.meta.hprod_available
-    return subproblem
-  end
-  return NLPModelsModifiers.LBFGSModel(subproblem)
-end
+include("ipopt.jl")
 
 function test_runtests()
   model = MOI.instantiate(NLPModelsJuMP.Optimizer, with_bridge_type = Float64)
-  MOI.set(model, MOI.RawOptimizerAttribute("solver"), Percival.percival)
-  MOI.set(model, MOI.RawOptimizerAttribute("subproblem_modifier"), _subproblem_modifier)
+  MOI.set(model, MOI.RawOptimizerAttribute("solver"), ipopt)
+  # Drop the redundant equality 0 == 0 in test_linear_VectorAffineFunction_empty_row.
+  MOI.set(model, MOI.RawOptimizerAttribute("dependency_detector"), "mumps")
+  # With MUMPS scaling, the iterates diverge on ARM64 in test_linear_transform.
+  MOI.set(model, MOI.RawOptimizerAttribute("mumps_scaling"), 0)
   MOI.set(model, MOI.Silent(), true) # comment this to enable output
   config = MOI.Test.Config(
-    atol = 1e-2,
+    atol = 1e-4,
+    rtol = 1e-4,
+    infeasible_status = MOI.LOCALLY_INFEASIBLE,
     optimal_status = MOI.LOCALLY_SOLVED,
     exclude = Any[
       MOI.ConstraintBasisStatus,
@@ -35,45 +29,28 @@ function test_runtests()
       MOI.ObjectiveBound,
       MOI.SolverVersion,
       MOI.DualObjectiveValue,
-      MOI.ConstraintDual, # Percival does not return variable bound multipliers.
     ],
   )
   MOI.Test.runtests(
     model,
     config,
     exclude = [
-      # Infeasibility and unboundedness are not detected: SLOW_PROGRESS
+      # PrimalStatus is UNKNOWN_RESULT_STATUS for locally infeasible problems.
       r"test_conic_NormInfinityCone_INFEASIBLE$",
       r"test_conic_NormOneCone_INFEASIBLE$",
-      r"test_conic_linear_INFEASIBLE$",
-      r"test_conic_linear_INFEASIBLE_2$",
+      # NLPModelsIpopt reports Diverging_Iterates as :unknown.
       r"test_linear_DUAL_INFEASIBLE$",
-      r"test_linear_INFEASIBLE$",
-      r"test_linear_INFEASIBLE_2$",
-      # Infeasibility and unboundedness are not detected: ITERATION_LIMIT
       r"test_linear_DUAL_INFEASIBLE_2$",
       r"test_solve_TerminationStatus_DUAL_INFEASIBLE$",
-      # SLOW_PROGRESS
-      r"test_quadratic_SecondOrderCone_basic$",
-      # ITERATION_LIMIT
-      r"test_nonlinear_expression_hs109$",
-      # LOCALLY_INFEASIBLE
-      r"test_quadratic_nonconvex_constraint_basic$",
-      # SlackModel does not support free constraints `-Inf <= c(x) <= Inf`
-      r"test_linear_open_intervals$",
     ],
   )
   return
 end
 
-function _ipopt(nlp; verbose)
-  return NLPModelsIpopt.ipopt(nlp; print_level = 0, fixed_variable_treatment = "make_constraint")
-end
-
 function test_constraint_duals()
   for sense in (MOI.MIN_SENSE, MOI.MAX_SENSE)
     model = JuMP.Model(NLPModelsJuMP.Optimizer)
-    JuMP.set_optimizer_attribute(model, "solver", _ipopt)
+    JuMP.set_optimizer_attribute(model, "solver", ipopt)
     JuMP.@variable(model, x[1:11])
     lower = JuMP.@constraint(model, 2x[1] >= 2)
     upper = JuMP.@constraint(model, 3x[2] <= 6)
@@ -132,7 +109,7 @@ function test_oracle_duals()
   @test MOI.get(opt, MOI.LagrangeMultiplier(), ci) == [-2.0, -4.0]
   @test_throws MOI.GetAttributeNotAllowed MOI.get(opt, MOI.ConstraintDual(), ci)
 
-  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), _ipopt)
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), ipopt)
   @test MOI.get(opt, MOI.ResultCount()) == 0
   @test MOI.get(opt, MOI.DualStatus()) == MOI.NO_SOLUTION
   @test_throws MOI.ResultIndexBoundsError MOI.get(opt, MOI.ConstraintDual(), ci)

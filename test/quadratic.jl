@@ -4,15 +4,11 @@ using Test
 using JuMP
 import NLPModels
 import NLPModelsJuMP
-import Percival
 import QuadraticModels
 
-# A QP solver for the tests
-struct _QPSolver end
+include("ipopt.jl")
 
-(::_QPSolver)(nlp; kwargs...) = Percival.percival(nlp; kwargs...)
-
-NLPModelsJuMP.model_format(::_QPSolver) = NLPModelsJuMP.QuadraticFormat()
+NLPModelsJuMP.model_format(::typeof(ipopt)) = NLPModelsJuMP.QuadraticFormat()
 
 function runtests()
   for name in names(@__MODULE__; all = true)
@@ -27,7 +23,7 @@ end
 
 function _qp(sense = MIN_SENSE)
   model = Model(NLPModelsJuMP.Optimizer)
-  set_attribute(model, "solver", _QPSolver())
+  set_attribute(model, "solver", ipopt)
   set_silent(model)
   @variable(model, x[1:3] >= 0, start = 1.0)
   set_upper_bound(x[3], 4)
