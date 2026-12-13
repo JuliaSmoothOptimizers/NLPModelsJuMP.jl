@@ -23,3 +23,4 @@ include("nls_consistency.jl")
 
 include("ad_backend.jl")
 include("MOI_wrapper.jl")
+include("formats.jl")

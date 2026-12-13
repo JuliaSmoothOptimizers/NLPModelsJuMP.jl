@@ -4,7 +4,7 @@ import SolverCore
     Optimizer()
 
 Set the `"solver"` attribute to a function `solver(nlp; kwargs...)` that solves
-a `NLPModels.AbstractNLPModel` and returns a
+`nlp`, a model of the format [`model_format`](@ref)`(solver)`, and returns a
 `SolverCore.GenericExecutionStats`, for instance `Percival.percival`.
 The other `MOI.RawOptimizerAttribute`s are passed to it as keyword arguments.
 
@@ -121,11 +121,12 @@ function MOI.optimize!(dest::Optimizer, src::MOI.ModelLike)
     )
   end
   dest.model = _empty_backend_model(dest)
-  nlp, index_map = nlp_model(src, dest.model, dest.ad_backend)
+  solver = dest.options["solver"]
+  nlp, index_map = nlp_model(model_format(solver), src, dest.model, dest.ad_backend)
   options =
     Dict{Symbol, Any}(Symbol(key) => value for (key, value) in dest.options if key != "solver")
   options[:verbose] = dest.silent ? 0 : 1
-  dest.stats = dest.options["solver"](nlp; options...)
+  dest.stats = solver(nlp; options...)
   return index_map, false
 end
 

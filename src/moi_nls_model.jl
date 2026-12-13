@@ -7,6 +7,7 @@ mutable struct MathOptNLSModel{E <: MOI.AbstractNLPEvaluator, R <: MOI.AbstractN
   eval::E
   Feval::R
   residual_order::Vector{Int}
+  residual_scale::Float64
   nlequ::NonLinearStructure
   lincon::LinearConstraints
   nlcon::NonLinearStructure
@@ -28,9 +29,8 @@ function _collect_residuals!(residuals, model, expressions)
   return
 end
 
-_is_linear(expr) =
-  expr isa Union{Real, JuMP.VariableRef, JuMP.AffExpr} ||
-  (expr isa JuMP.QuadExpr && isempty(expr.terms))
+_is_linear(f) =
+  f isa Union{Real, VI, SAF} || (f isa MOI.ScalarQuadraticFunction && isempty(f.quadratic_terms))
 
 """
     MathOptNLSModel(model, F; hessian=true, name="Generic", backend=MOI.Nonlinear.SparseReverseMode())
@@ -52,33 +52,53 @@ function MathOptNLSModel(
 )
   residuals = Union{Float64, JuMP.AbstractJuMPScalar}[]
   _collect_residuals!(residuals, model, F)
-  sort!(residuals; by = !_is_linear)
-  nlin = count(_is_linear, residuals)
   obj = JuMP.@expression(model, 0.5 * sum(r^2 for r in residuals))
   objective = obj isa Real ? convert(SAF, Float64(obj)) : JuMP.moi_function(obj)
   nlp, _ = nlp_model(model; hessian, name, backend, objective)
+  functions = Any[r isa Real ? r : JuMP.moi_function(r) for r in residuals]
+  return _nls_model(nlp, model, functions, backend, 1.0; hessian)
+end
 
+function _add_residual(dest, f::MOI.AbstractScalarFunction)
+  if _is_linear(f)
+    f = convert(SAF, f)
+  end
+  if !MOI.supports_constraint(dest, typeof(f), MOI.EqualTo{Float64})
+    f = convert(SNF, f)
+  end
+  return MOI.add_constraint(dest, f, MOI.EqualTo(0.0))
+end
+
+function _add_residual(dest, f::MOI.AbstractVectorFunction)
+  return MOI.add_constraint(dest, f, MOI.Zeros(MOI.output_dimension(f)))
+end
+
+# The residual is `scale` times the `residuals` functions of the variables of `model`.
+function _nls_model(
+  nlp::MathOptNLPModel,
+  model,
+  residuals::Vector,
+  backend::MOI.Nonlinear.AbstractAutomaticDifferentiation,
+  scale::Float64;
+  hessian::Bool,
+)
+  sort!(residuals; by = !_is_linear)
+  nlin = count(_is_linear, residuals)
   dest = MOI.Nonlinear.model(backend)
   # Residuals share the source variables and registered operators.
   keep(attr) = attr isa MOI.UserDefinedFunction || !(attr isa Union{Tuple, MOI.AnyAttribute})
   index_map = MOI.copy_to(_FilteredCopy(dest, keep), model)
-  indices = map(residuals) do r
-    f = r isa Real ? r : JuMP.moi_function(r)
-    if _is_linear(r)
-      f = convert(SAF, f)
-    end
-    if !MOI.supports_constraint(dest, typeof(f), MOI.EqualTo{Float64})
-      f = convert(SNF, f)
-    end
-    return MOI.add_constraint(dest, MOI.Utilities.map_indices(index_map, f), MOI.EqualTo(0.0))
+  indices = map(residuals) do f
+    g = f isa Real ? convert(SAF, f) : MOI.Utilities.map_indices(index_map, f)
+    return _add_residual(dest, g)
   end
   # The backend may group rows by function type. Expose them in residual order.
-  order = invperm(Int[MOI.Utilities.rows(dest, ci) for ci in indices])
+  order = invperm(reduce(vcat, (MOI.Utilities.rows(dest, ci) for ci in indices); init = Int[]))
   evaluator = MOI.Nonlinear.Evaluator(dest, backend, MOI.get(dest, MOI.ListOfVariableIndices()))
   rows = parser_NL(evaluator, MOI.Utilities.constraint_bounds(dest); hessian, has_objective = false)
   features = MOI.features_available(evaluator)
   meta = NLSMeta(
-    length(residuals),
+    length(order),
     nlp.meta.nvar;
     nnzj = rows.nnzj,
     nnzh = rows.nnzh,
@@ -94,6 +114,7 @@ function MathOptNLSModel(
     nlp.eval,
     evaluator,
     order,
+    scale,
     rows,
     nlp.lincon,
     nlp.nlcon,
@@ -105,7 +126,7 @@ end
 function NLPModels.residual!(nls::MathOptNLSModel, x::AbstractVector, Fx::AbstractVector)
   increment!(nls, :neval_residual)
   MOI.eval_constraint(nls.Feval, view(Fx, nls.residual_order), x)
-  return Fx
+  return rmul!(Fx, nls.residual_scale)
 end
 
 function NLPModels.jac_structure_residual!(
@@ -125,7 +146,7 @@ function NLPModels.jac_coord_residual!(
 )
   increment!(nls, :neval_jac_residual)
   MOI.eval_constraint_jacobian(nls.Feval, vals, x)
-  return vals
+  return rmul!(vals, nls.residual_scale)
 end
 
 function NLPModels.jprod_residual!(
@@ -136,7 +157,7 @@ function NLPModels.jprod_residual!(
 )
   increment!(nls, :neval_jprod_residual)
   MOI.eval_constraint_jacobian_product(nls.Feval, view(Jv, nls.residual_order), x, v)
-  return Jv
+  return rmul!(Jv, nls.residual_scale)
 end
 
 function NLPModels.jtprod_residual!(
@@ -147,7 +168,7 @@ function NLPModels.jtprod_residual!(
 )
   increment!(nls, :neval_jtprod_residual)
   MOI.eval_constraint_jacobian_transpose_product(nls.Feval, Jtv, x, view(v, nls.residual_order))
-  return Jtv
+  return rmul!(Jtv, nls.residual_scale)
 end
 
 function NLPModels.hess_structure_residual!(
@@ -168,7 +189,7 @@ function NLPModels.hess_coord_residual!(
 )
   increment!(nls, :neval_hess_residual)
   MOI.eval_hessian_lagrangian(nls.Feval, vals, x, 0.0, view(v, nls.residual_order))
-  return vals
+  return rmul!(vals, nls.residual_scale)
 end
 
 function NLPModels.hprod_residual!(
@@ -186,5 +207,5 @@ function NLPModels.hprod_residual!(
     y[i] = 1.0
     MOI.eval_hessian_lagrangian_product(nls.Feval, Hiv, x, v, 0.0, view(y, nls.residual_order))
   end
-  return Hiv
+  return rmul!(Hiv, nls.residual_scale)
 end
