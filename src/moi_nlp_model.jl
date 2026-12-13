@@ -41,6 +41,7 @@ function nlp_model(
   hessian::Bool = true,
   name::String = "Generic",
   objective = nothing,
+  after_copy = Returns(nothing),
 )
   moimodel = model isa JuMP.Model ? JuMP.backend(model) : model
   # The NLS constructor supplies its own objective. Ignore inactive feasibility objectives too.
@@ -54,6 +55,7 @@ function nlp_model(
   end
   keep(::Any) = true
   index_map = MOI.copy_to(_FilteredCopy(dest, keep), model)
+  after_copy(dest, index_map)
   inner = dest.inner
   if isnothing(objective)
     sense = MOI.get(inner, MOI.ObjectiveSense())

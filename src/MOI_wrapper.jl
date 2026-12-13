@@ -140,7 +140,7 @@ function MOI.optimize!(dest::Optimizer, src::MOI.ModelLike)
     Dict{Symbol, Any}(Symbol(key) => value for (key, value) in dest.options if key != "solver")
   options[:verbose] = dest.silent ? 0 : 1
   dest.stats = solver(nlp; options...)
-  dest.dual_status = _dual_status(nlp, dest.stats)
+  dest.dual_status = _dual_status(nlp.meta, dest.stats)
   return index_map, false
 end
 
@@ -206,11 +206,11 @@ function MOI.get(optimizer::Optimizer, attr::MOI.PrimalStatus)
   end
 end
 
-function _dual_status(nlp, stats)
+function _dual_status(meta, stats)
   if !stats.multipliers_reliable && !stats.bounds_multipliers_reliable
     return MOI.NO_SOLUTION
-  elseif (nlp.meta.ncon > 0 && !stats.multipliers_reliable) ||
-         (NLPModels.has_bounds(nlp) && !stats.bounds_multipliers_reliable)
+  elseif (NLPModels.get_ncon(meta) > 0 && !stats.multipliers_reliable) ||
+         (NLPModels.has_bounds(meta) && !stats.bounds_multipliers_reliable)
     return MOI.UNKNOWN_RESULT_STATUS
   elseif stats.status == :first_order
     return MOI.FEASIBLE_POINT
