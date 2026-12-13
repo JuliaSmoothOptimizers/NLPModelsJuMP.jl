@@ -75,42 +75,75 @@ function MOI.Utilities.rows(model::ModelWithLin, ci::MOI.ConstraintIndex)
   return length(model.lincon.bounds.lower) .+ MOI.Utilities.rows(model.inner, ci)
 end
 
-function MOI.copy_to(dest::ModelWithLin, src::MOI.ModelLike)
-  keep((F, S)::Tuple{Type, Type}) = !_linear_rows(F, S)
-  keep(::Any) = true
-  index_map = MOI.copy_to(dest.inner, MOI.Utilities.ModelFilter(keep, src))
-  lincon = LinearConstraints()
-  for (F, S) in MOI.get(src, MOI.ListOfConstraintTypesPresent())
-    if _linear_rows(F, S)
-      _append_linear_constraints!(lincon, src, index_map, F, S)
-    end
-  end
-  dest.lincon = lincon
-  return index_map
+function MOI.supports_incremental_interface(model::ModelWithLin)
+  return MOI.supports_incremental_interface(model.inner)
 end
 
-function _append_linear_constraints!(lincon, src, index_map, ::Type{F}, ::Type{S}) where {F, S}
+function MOI.copy_to(dest::ModelWithLin, src::MOI.ModelLike)
+  return MOI.Utilities.default_copy_to(dest, src)
+end
+
+MOI.add_variable(model::ModelWithLin) = MOI.add_variable(model.inner)
+
+function MOI.add_constrained_variable(model::ModelWithLin, set::MOI.AbstractScalarSet)
+  return MOI.add_constrained_variable(model.inner, set)
+end
+
+function MOI.set(model::ModelWithLin, attr::MOI.AbstractModelAttribute, value)
+  return MOI.set(model.inner, attr, value)
+end
+
+function MOI.supports(
+  model::ModelWithLin,
+  attr::MOI.AbstractConstraintAttribute,
+  CI::Type{MOI.ConstraintIndex{F, S}},
+) where {F, S}
+  return !_linear_rows(F, S) && MOI.supports(model.inner, attr, CI)
+end
+
+function MOI.set(
+  model::ModelWithLin,
+  attr::MOI.AbstractConstraintAttribute,
+  ci::MOI.ConstraintIndex{F, S},
+  value,
+) where {F, S}
+  if _linear_rows(F, S)
+    return MOI.throw_set_error_fallback(model, attr, ci, value)
+  end
+  return MOI.set(model.inner, attr, ci, value)
+end
+
+function MOI.add_constraint(
+  model::ModelWithLin,
+  f::F,
+  set::S,
+) where {F <: MOI.AbstractFunction, S <: MOI.AbstractSet}
+  if !_linear_rows(F, S)
+    return MOI.add_constraint(model.inner, f, set)
+  end
+  if MOI.output_dimension(f) != MOI.dimension(set)
+    throw(DimensionMismatch("The function and set must have the same dimension."))
+  end
+  for term in f.terms
+    x = f isa SAF ? term.variable : term.scalar_term.variable
+    MOI.throw_if_not_valid(model.inner, x)
+  end
+  lincon = model.lincon
   jacobian, bounds = lincon.jacobian, lincon.bounds
-  for ci in MOI.get(src, MOI.ListOfConstraintIndices{F, S}())
-    first_row = length(bounds.lower) + 1
-    f = MOI.get(src, MOI.ConstraintFunction(), ci)
-    set = MOI.get(src, MOI.ConstraintSet(), ci)
-    for (row, scalar_set) in _scalar_rows(f, set)
-      interval = MOI.Interval(scalar_set)
-      push!(bounds.lower, interval.lower - row.constant)
-      push!(bounds.upper, interval.upper - row.constant)
-      for term in row.terms
-        push!(jacobian.rows, length(bounds.lower))
-        push!(jacobian.cols, index_map[term.variable].value)
-        push!(jacobian.vals, term.coefficient)
-      end
-    end
-    if F == SAF
-      index_map[ci] = typeof(ci)(first_row)
-    else
-      push!(lincon.vector_rows, first_row:length(bounds.lower))
-      index_map[ci] = typeof(ci)(length(lincon.vector_rows))
+  first_row = length(bounds.lower) + 1
+  for (row, scalar_set) in _scalar_rows(f, set)
+    interval = MOI.Interval(scalar_set)
+    push!(bounds.lower, interval.lower - row.constant)
+    push!(bounds.upper, interval.upper - row.constant)
+    for term in row.terms
+      push!(jacobian.rows, length(bounds.lower))
+      push!(jacobian.cols, term.variable.value)
+      push!(jacobian.vals, term.coefficient)
     end
   end
-  return
+  if F == SAF
+    return MOI.ConstraintIndex{F, S}(first_row)
+  end
+  push!(lincon.vector_rows, first_row:length(bounds.lower))
+  return MOI.ConstraintIndex{F, S}(length(lincon.vector_rows))
 end
