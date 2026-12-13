@@ -227,13 +227,23 @@ nls, _ = NLPModelsJuMP.nlp_model(NLSFormat(), model)
 residual(nls, x0) ≈ F
 ```
 
-The second form requires a modeling extension that preserves the broadcast
-as a single array expression and an AD backend that can evaluate the residual
-array as a vector constraint in `MOI.Zeros`. Given such an expression `r` and
-backend `ad`, pass the backend to `nlp_model`.
+For the second form, ArrayDiff.jl preserves `r .^ 2` as a single
+`ArrayDiff.ArrayNonlinearFunction` when you use `ArrayDiff.ArrayOfVariables`.
 
 ```julia
+import ArrayDiff
+
+model = Model()
+@variable(model, y[1:2], container = ArrayDiff.ArrayOfVariables)
+r = y .- [1.0, 2.0]
 @objective(model, Min, sum(r .^ 2))
+```
+
+`NLSFormat` extracts the entire array `r` from this objective. To evaluate
+it, pass an AD backend `ad` that supports `ArrayDiff.ArrayNonlinearFunction`
+as a vector constraint in `MOI.Zeros`.
+
+```julia
 nls, _ = NLPModelsJuMP.nlp_model(NLSFormat(), model; backend = ad)
 ```
 
