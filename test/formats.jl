@@ -27,6 +27,60 @@ function test_default_format()
   return
 end
 
+function test_add_rows_after_copy()
+  model = Model()
+  @variable(model, x, start = 2)
+  c = @constraint(model, 3x >= 1)
+  ad = NLPModelsJuMP.LinAD(MOI.Nonlinear.SparseReverseMode())
+  dest = MOI.Nonlinear.model(ad)
+  function add_slack(dest, index_map)
+    slack, _ = MOI.add_constrained_variable(dest.inner, MOI.GreaterThan(0.0))
+    y = index_map[index(x)]
+    f = MOI.ScalarNonlinearFunction(:-, Any[slack, y])
+    ci = MOI.add_constraint(dest.inner, f, MOI.EqualTo(0.0))
+    @test MOI.Utilities.rows(dest, ci) == 2
+    return
+  end
+  nlp, indices = NLPModelsJuMP.nlp_model(
+    NLPModelsJuMP.NLPFormat(),
+    JuMP.backend(model),
+    dest,
+    ad;
+    after_copy = add_slack,
+  )
+  @test MOI.Utilities.rows(dest, indices[index(c)]) == 1
+  @test nlp.meta.x0 == [2.0, 0.0]
+  @test nlp.meta.lin == [1]
+  @test nlp.meta.nln == [2]
+  @test NLPModels.cons(nlp, [2.0, 3.0]) == [6.0, 1.0]
+  return
+end
+
+struct ComplementarityFormat <: NLPModelsJuMP.AbstractFormat end
+
+function complementarity_solver end
+NLPModelsJuMP.model_format(::typeof(complementarity_solver)) = ComplementarityFormat()
+function NLPModelsJuMP.supports_constraint(
+  ::ComplementarityFormat,
+  model,
+  ::Type{MOI.VectorOfVariables},
+  ::Type{MOI.Complements},
+)
+  return true
+end
+
+function test_format_constraints()
+  opt = NLPModelsJuMP.Optimizer()
+  F, S = MOI.VectorOfVariables, MOI.Complements
+  @test !MOI.supports_constraint(opt, F, S)
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), complementarity_solver)
+  @test MOI.supports_constraint(opt, F, S)
+  @test MOI.supports_constraint(opt, MOI.VariableIndex, MOI.GreaterThan{Float64})
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), JSOSolvers.trunk)
+  @test !MOI.supports_constraint(opt, F, S)
+  return
+end
+
 function _nls_model()
   model = Model(NLPModelsJuMP.Optimizer)
   set_attribute(model, "solver", ipopt)

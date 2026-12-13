@@ -87,6 +87,7 @@ end
   for _ = 1:2
     @test MOI.supports(opt, MOI.ObjectiveFunction{MOI.ScalarNonlinearFunction}())
     @test !MOI.supports(opt, MOI.NLPBlock())
+    @test :sin in MOI.get(opt, MOI.ListOfSupportedNonlinearOperators())
     @test MOI.supports_constraint(opt, MOI.ScalarNonlinearFunction, MOI.LessThan{Float64})
     @test MOI.supports_constraint(opt, MOI.VectorAffineFunction{Float64}, MOI.Nonnegatives)
   end

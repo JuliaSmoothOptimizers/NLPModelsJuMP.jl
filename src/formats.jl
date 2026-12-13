@@ -3,8 +3,8 @@ export NLPFormat, NLSFormat, QuadraticFormat
 """
     abstract type AbstractFormat end
 
-The kind of `NLPModels.AbstractNLPModel` that [`Optimizer`](@ref) builds for a
-solver. A format implements [`nlp_model`](@ref).
+The kind of model that [`Optimizer`](@ref) builds for a solver. A format implements
+[`nlp_model`](@ref).
 """
 abstract type AbstractFormat end
 
@@ -20,6 +20,17 @@ NLPModelsJuMP.model_format(::typeof(my_solver)) = NLPModelsJuMP.NLSFormat()
 ```
 """
 model_format(::Any) = NLPFormat()
+
+"""
+    supports_constraint(format::AbstractFormat, model, F, S)
+
+Return whether the format can copy a constraint of function type `F` in set type
+`S`. By default, ask the selected AD backend's model. Formats that handle their
+own constraints can specialize this method for those function and set types.
+"""
+function supports_constraint(::AbstractFormat, model, F, S)
+  return MOI.supports_constraint(model, F, S)
+end
 
 """
     nlp_model(format::AbstractFormat, src::MOI.ModelLike, dest::ModelWithLin, backend::LinAD)
@@ -48,12 +59,14 @@ end
 """
     NLPFormat()
 
-Build a [`MathOptNLPModel`](@ref).
+Build a [`MathOptNLPModel`](@ref). Formats that need auxiliary variables or constraints can
+pass `after_copy = (dest, index_map) -> ...` to `nlp_model(NLPFormat(), src, dest, backend)`.
+It runs after the source has been copied and before the evaluator and metadata are built.
 """
 struct NLPFormat <: AbstractFormat end
 
-function nlp_model(::NLPFormat, src::MOI.ModelLike, dest::ModelWithLin, backend::LinAD)
-  return nlp_model(src, dest, backend)
+function nlp_model(::NLPFormat, src::MOI.ModelLike, dest::ModelWithLin, backend::LinAD; kws...)
+  return nlp_model(src, dest, backend; kws...)
 end
 
 """

@@ -48,6 +48,10 @@ function MOI.set(
   return
 end
 
+function MOI.get(optimizer::Optimizer, attr::MOI.ListOfSupportedNonlinearOperators)
+  return MOI.get(optimizer.model.inner, attr)
+end
+
 function MOI.get(optimizer::Optimizer, ::MOI.SolverName)
   solver = get(optimizer.options, "solver", nothing)
   if isnothing(solver)
@@ -119,7 +123,8 @@ function MOI.supports_constraint(
   F::Type{<:MOI.AbstractFunction},
   S::Type{<:MOI.AbstractSet},
 )
-  return MOI.supports_constraint(opt.model, F, S)
+  format = model_format(get(opt.options, "solver", nothing))
+  return supports_constraint(format, opt.model, F, S)
 end
 
 function MOI.optimize!(dest::Optimizer, src::MOI.ModelLike)
@@ -135,7 +140,7 @@ function MOI.optimize!(dest::Optimizer, src::MOI.ModelLike)
     Dict{Symbol, Any}(Symbol(key) => value for (key, value) in dest.options if key != "solver")
   options[:verbose] = dest.silent ? 0 : 1
   dest.stats = solver(nlp; options...)
-  dest.dual_status = _dual_status(nlp, dest.stats)
+  dest.dual_status = _dual_status(nlp.meta, dest.stats)
   return index_map, false
 end
 
@@ -201,11 +206,11 @@ function MOI.get(optimizer::Optimizer, attr::MOI.PrimalStatus)
   end
 end
 
-function _dual_status(nlp, stats)
+function _dual_status(meta, stats)
   if !stats.multipliers_reliable && !stats.bounds_multipliers_reliable
     return MOI.NO_SOLUTION
-  elseif (nlp.meta.ncon > 0 && !stats.multipliers_reliable) ||
-         (NLPModels.has_bounds(nlp) && !stats.bounds_multipliers_reliable)
+  elseif (NLPModels.get_ncon(meta) > 0 && !stats.multipliers_reliable) ||
+         (NLPModels.has_bounds(meta) && !stats.bounds_multipliers_reliable)
     return MOI.UNKNOWN_RESULT_STATUS
   elseif stats.status == :first_order
     return MOI.FEASIBLE_POINT
