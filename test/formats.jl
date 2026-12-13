@@ -35,12 +35,8 @@ function test_add_rows_after_copy()
   function add_slack(dest, index_map)
     slack, _ = MOI.add_constrained_variable(dest.inner, MOI.GreaterThan(0.0))
     y = index_map[index(x)]
-    @test_throws MOI.InvalidIndex MOI.add_constraint(
-      dest,
-      1.0 * MOI.VariableIndex(3),
-      MOI.EqualTo(0.0),
-    )
-    ci = MOI.add_constraint(dest, 1.0 * slack - y, MOI.EqualTo(0.0))
+    f = MOI.ScalarNonlinearFunction(:-, Any[slack, y])
+    ci = MOI.add_constraint(dest.inner, f, MOI.EqualTo(0.0))
     @test MOI.Utilities.rows(dest, ci) == 2
     return
   end
@@ -53,7 +49,8 @@ function test_add_rows_after_copy()
   )
   @test MOI.Utilities.rows(dest, indices[index(c)]) == 1
   @test nlp.meta.x0 == [2.0, 0.0]
-  @test nlp.meta.lin == [1, 2]
+  @test nlp.meta.lin == [1]
+  @test nlp.meta.nln == [2]
   @test NLPModels.cons(nlp, [2.0, 3.0]) == [6.0, 1.0]
   return
 end

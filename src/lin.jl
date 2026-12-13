@@ -90,40 +90,27 @@ function MOI.copy_to(dest::ModelWithLin, src::MOI.ModelLike)
 end
 
 function _append_linear_constraints!(lincon, src, index_map, ::Type{F}, ::Type{S}) where {F, S}
+  jacobian, bounds = lincon.jacobian, lincon.bounds
   for ci in MOI.get(src, MOI.ListOfConstraintIndices{F, S}())
-    first_row = length(lincon.bounds.lower) + 1
+    first_row = length(bounds.lower) + 1
     f = MOI.get(src, MOI.ConstraintFunction(), ci)
     set = MOI.get(src, MOI.ConstraintSet(), ci)
     for (row, scalar_set) in _scalar_rows(f, set)
-      _append_row!(v -> index_map[v], lincon, row, scalar_set)
+      interval = MOI.Interval(scalar_set)
+      push!(bounds.lower, interval.lower - row.constant)
+      push!(bounds.upper, interval.upper - row.constant)
+      for term in row.terms
+        push!(jacobian.rows, length(bounds.lower))
+        push!(jacobian.cols, index_map[term.variable].value)
+        push!(jacobian.vals, term.coefficient)
+      end
     end
     if F == SAF
       index_map[ci] = typeof(ci)(first_row)
     else
-      push!(lincon.vector_rows, first_row:length(lincon.bounds.lower))
+      push!(lincon.vector_rows, first_row:length(bounds.lower))
       index_map[ci] = typeof(ci)(length(lincon.vector_rows))
     end
   end
   return
-end
-
-function _append_row!(map_variable, lincon::LinearConstraints, f::SAF, set)
-  jacobian, bounds = lincon.jacobian, lincon.bounds
-  interval = MOI.Interval(set)
-  push!(bounds.lower, interval.lower - f.constant)
-  push!(bounds.upper, interval.upper - f.constant)
-  i = length(bounds.lower)
-  for term in f.terms
-    push!(jacobian.rows, i)
-    push!(jacobian.cols, map_variable(term.variable).value)
-    push!(jacobian.vals, term.coefficient)
-  end
-  return i
-end
-
-function MOI.add_constraint(model::ModelWithLin, f::SAF, set::S) where {S <: ALS}
-  for term in f.terms
-    MOI.throw_if_not_valid(model.inner, term.variable)
-  end
-  return MOI.ConstraintIndex{SAF, S}(_append_row!(identity, model.lincon, f, set))
 end
