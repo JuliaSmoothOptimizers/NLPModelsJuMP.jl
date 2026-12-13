@@ -76,7 +76,7 @@ function test_format_constraints()
   MOI.set(opt, MOI.RawOptimizerAttribute("solver"), complementarity_solver)
   @test MOI.supports_constraint(opt, F, S)
   @test MOI.supports_constraint(opt, MOI.VariableIndex, MOI.GreaterThan{Float64})
-  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), JSOSolvers.trunk)
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), ipopt)
   @test !MOI.supports_constraint(opt, F, S)
   return
 end
