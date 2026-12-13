@@ -160,40 +160,101 @@ println("Jx = $(jac(nlp, nlp.meta.x0))")
 
 ## MathOptNLSModel
 
-```@docs
-MathOptNLSModel
-```
+A nonlinear least-squares solver uses a residual vector `F(x)` and its Jacobian
+to minimize `½‖F(x)‖²`. You can recover the residuals from a scalar JuMP
+objective or pass them explicitly.
 
-`MathOptNLSModel` is a model for nonlinear least squares using JuMP, The objective
-function of NLS problems has the form ``f(x) = \tfrac{1}{2}\|F(x)\|^2``, but specialized
-methods handle ``F`` directly, instead of ``f``.
-To use `MathOptNLSModel`, we define a JuMP model without the objective, and use `NLexpression`s to
-define the residual function ``F``.
-For instance, the Rosenbrock function can be expressed in nonlinear least squares format by
-defining
-```math
-F(x) = \begin{bmatrix} x_1 - 1\\ 10(x_2 - x_1^2) \end{bmatrix},
-```
-and noting that ``f(x) = \|F(x)\|^2`` (the constant ``\frac{1}{2}`` is ignored as it
-doesn't change the solution).
-We implement this function as
+### Recovering residuals from a JuMP objective
+
+Write the objective as a sum of squares. You can then use the same JuMP model
+with a general nonlinear solver or a least-squares solver. When you call
+`optimize!`, [`NLPModelsJuMP.Optimizer`](@ref) checks
+[`NLPModelsJuMP.model_format`](@ref) for the selected solver. If it returns
+[`NLSFormat()`](@ref), the optimizer extracts the residuals and builds a
+`MathOptNLSModel`. The default [`NLPFormat()`](@ref) uses the scalar objective
+directly.
+
+You can also request `NLSFormat()` directly. For the Rosenbrock function above,
+put the factor `10` inside the second square so that both terms are squares.
 
 ```@example nls
 using NLPModels, NLPModelsJuMP, JuMP
 
 model = Model()
-x0 = [-1.2; 1.0]
+x0 = [-1.2, 1.0]
 @variable(model, x[i=1:2], start=x0[i])
-@expression(model, F1, x[1] - 1)
-@expression(model, F2, 10 * (x[2] - x[1]^2))
+@expression(model, r1, x[1] - 1)
+@expression(model, r2, 10 * (x[2] - x[1]^2))
+@objective(model, Min, @force_nonlinear(r1^2 + r2^2))
 
-nls = MathOptNLSModel(model, [F1, F2], name="rosen-nls")
+nls, _ = NLPModelsJuMP.nlp_model(NLSFormat(), model)
+F = residual(nls, x0)
+```
 
-residual(nls, nls.meta.x0)
+JuMP normally expands `r1^2` into a quadratic expression because `r1` is affine.
+`@force_nonlinear` preserves the square so that `NLSFormat` can recover `r1`.
+
+The JuMP objective is `r1^2 + r2^2`. To preserve its value under the
+least-squares convention, `NLSFormat` scales each residual by `√2`.
+
+```@example nls
+nlp = MathOptNLPModel(model)
+obj(nlp, x0) ≈ obj(nls, x0) ≈ 0.5 * sum(abs2, F)
+```
+
+#### How the objective is recognized
+
+`NLSFormat` looks for a minimization objective represented by an
+`MOI.ScalarNonlinearFunction`. It recognizes two forms.
+
+* **Sum of scalar squares.** In `r1^2 + r2^2`, the root is `:+` and each
+  argument is a `:^` node with exponent `2`. The base of each power gives one
+  residual. A single square is also accepted.
+* **Sum of broadcasted squares.** In `sum(r .^ 2)` for an array-valued
+  expression `r`, the root is `:sum`. Its only argument is an
+  `MOI.AbstractVectorFunction` with head `:^`, exponent `2`, and
+  `broadcasted == true`. The base of this power gives the whole residual
+  array. The broadcast flag distinguishes elementwise squaring from a
+  matrix power.
+
+For a Julia vector of scalar JuMP expressions, use the first form. Apply
+`@force_nonlinear` to each square to preserve any affine residuals.
+
+```@example nls
+r = [r1, r2]
+@objective(model, Min, sum(@force_nonlinear(ri^2) for ri in r))
+nls, _ = NLPModelsJuMP.nlp_model(NLSFormat(), model)
+residual(nls, x0) ≈ F
+```
+
+The second form requires a modeling extension that preserves the broadcast
+as a single array expression and an AD backend that can evaluate the residual
+array as a vector constraint in `MOI.Zeros`. Given such an expression `r` and
+backend `ad`, pass the backend to `nlp_model`.
+
+```julia
+@objective(model, Min, sum(r .^ 2))
+nls, _ = NLPModelsJuMP.nlp_model(NLSFormat(), model; backend = ad)
+```
+
+### Passing residuals explicitly
+
+```@docs
+MathOptNLSModel
+```
+
+If you already have the residuals, pass them directly to `MathOptNLSModel`.
+This constructor uses the given residuals without scaling and ignores any
+JuMP objective. For the same `r1` and `r2`, its objective is half the
+Rosenbrock function.
+
+```@example nls
+nls = MathOptNLSModel(model, [r1, r2], name="rosen-nls")
+residual(nls, x0)
 ```
 
 ```@example nls
-jac_residual(nls, nls.meta.x0)
+jac_residual(nls, x0)
 ```
 
 ### NLSProblems
