@@ -59,16 +59,11 @@ end
 
 MOI.is_empty(optimizer::Optimizer) = isnothing(optimizer.stats)
 
-# A populated model may still be in use by the evaluator from the previous solve.
-function _empty_backend_model(opt::Optimizer)
-  if MOI.is_empty(opt.model)
-    return opt.model
-  end
-  return MOI.Nonlinear.model(opt.ad_backend)
-end
-
 function MOI.empty!(optimizer::Optimizer)
-  optimizer.model = _empty_backend_model(optimizer)
+  # A populated model may still be in use by the evaluator from the previous solve.
+  if !MOI.is_empty(optimizer.model)
+    optimizer.model = MOI.Nonlinear.model(optimizer.ad_backend)
+  end
   optimizer.stats = nothing
   optimizer.result_model = nothing
   optimizer.dual_status = MOI.NO_SOLUTION
