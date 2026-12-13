@@ -29,15 +29,15 @@ function MOI.Nonlinear.Evaluator(
   return MOI.Nonlinear.Evaluator(model, MOI.Nonlinear.SparseReverseMode(), vars)
 end
 
-# Records the models it is given instead of solving them.
-struct RecordSolver
-  models::Vector{NLPModels.AbstractNLPModel}
+# Records the model passed to the solver.
+mutable struct RecordSolver
+  model::Union{Nothing, NLPModels.AbstractNLPModel}
 end
 
-RecordSolver() = RecordSolver(NLPModels.AbstractNLPModel[])
+RecordSolver() = RecordSolver(nothing)
 
 function (solver::RecordSolver)(nlp; kwargs...)
-  push!(solver.models, nlp)
+  solver.model = nlp
   return SolverCore.GenericExecutionStats(nlp)
 end
 
@@ -78,7 +78,7 @@ end
   MOI.set(opt, MOI.RawOptimizerAttribute("solver"), recorder)
   MOI.set(opt, MOI.Silent(), true)
   MOI.optimize!(opt, JuMP.backend(src))
-  default_evaluator = only(recorder.models).eval
+  default_evaluator = recorder.model.eval
 
   backend = CustomAD()
   MOI.set(opt, attr, backend)
@@ -94,7 +94,7 @@ end
   @test !copied
   @test !MOI.is_empty(opt)
   @test backend.model_calls == 1
-  nlp = recorder.models[end]
+  nlp = recorder.model
   @test typeof(nlp.eval) != typeof(default_evaluator)
   @test length(backend.models) == 1
   @test NLPModels.obj(nlp, [1.0]) ≈ 1.0
@@ -104,16 +104,15 @@ end
 
   MOI.set(opt, MOI.RawOptimizerAttribute("solver"), Percival.percival)
   index_map, _ = MOI.optimize!(opt, JuMP.backend(src))
-  @test backend.model_calls == 2
+  @test backend.model_calls == 1
   variable = index_map[JuMP.index(x)]
   @test MOI.get(opt, MOI.VariablePrimal(), variable) ≈ 2.0 atol = 1e-4
 
   MOI.set(opt, MOI.RawOptimizerAttribute("solver"), recorder)
   JuMP.@objective(src, Min, 3x)
   MOI.optimize!(opt, JuMP.backend(src))
-  @test backend.model_calls == 3
-  @test NLPModels.obj(recorder.models[end], [1.0]) == 3.0
-  @test NLPModels.obj(nlp, [1.0]) == 1.0
+  @test backend.model_calls == 1
+  @test NLPModels.obj(recorder.model, [1.0]) == 3.0
   MOI.empty!(opt)
   @test MOI.is_empty(opt)
   @test MOI.get(opt, attr) === backend
@@ -128,7 +127,7 @@ end
   recorder = RecordSolver()
   MOI.set(opt, MOI.RawOptimizerAttribute("solver"), recorder)
   MOI.optimize!(opt, JuMP.backend(src))
-  nlp = only(recorder.models)
+  nlp = recorder.model
   @test nlp.meta.minimize
   @test NLPModels.obj(nlp, [2.0]) == -4.0
   @test NLPModels.grad(nlp, [2.0]) == [-2.0]
@@ -270,7 +269,7 @@ end
   @test index_map[JuMP.index(interval)] isa typeof(JuMP.index(interval))
   @test index_map[JuMP.index(vector)] isa typeof(JuMP.index(vector))
   @test length(MOI.Utilities.constraint_bounds(opt.model.inner).lower) == 1
-  nlp = only(recorder.models)
+  nlp = recorder.model
   scalar_row = MOI.Utilities.rows(opt.model, index_map[JuMP.index(interval)])
   vector_rows = MOI.Utilities.rows(opt.model, index_map[JuMP.index(vector)])
   @test nlp.meta.lcon[scalar_row] == 2.0
@@ -284,6 +283,9 @@ end
   @test NLPModels.cons_lin(nlp, [2.0, 3.0])[p] == [-3.0, 4.0, -1.0]
   @test Matrix(NLPModels.jac_lin(nlp, [2.0, 3.0]))[p, :] == [0 -1; 2 0; 1 -1]
   @test NLPModels.cons_nln(nlp, [2.0, 3.0]) ≈ [sin(2.0)]
+  MOI.empty!(opt)
+  @test MOI.is_empty(opt.model)
+  @test backend.model_calls == 1
 end
 
 @testset "Quadratic rows in the backend evaluator" begin
@@ -369,7 +371,7 @@ end
   recorder = RecordSolver()
   MOI.set(opt, MOI.RawOptimizerAttribute("solver"), recorder)
   index_map, _ = MOI.optimize!(opt, JuMP.backend(src))
-  opt_nlp = only(recorder.models)
+  opt_nlp = recorder.model
   @test MOI.is_valid(opt_nlp.eval.model, index_map[JuMP.index(c)])
   u, v = [2.0, 3.0], [1.0, -2.0]
   J = [3.0 2.0; 0.0 6.0]
@@ -398,7 +400,7 @@ end
   ci = JuMP.@constraint(model, [x^2 - 4] in MOI.Nonpositives(1))
   @test MOI.Bridges.is_bridged(bridged, JuMP.index(ci))
   MOI.optimize!(bridged)
-  nlp = only(recorder.models)
+  nlp = recorder.model
   @test nlp.meta.ucon == [4.0]
   @test NLPModels.cons(nlp, [3.0]) == [9.0]
 end
@@ -439,7 +441,7 @@ end
   @test MOI.is_valid(inner, index_map[ci])
   @test MOI.get(inner, MOI.ConstraintDualStart(), index_map[ci]) == 0.25
   @test MOI.get(inner, MOI.ConstraintFunction(), index_map[ci]).constant == 1.0
-  nlp = only(recorder.models)
+  nlp = recorder.model
   @test nlp.meta.lcon == [3.0]
   @test nlp.meta.ucon == [5.0]
   @test NLPModels.cons(nlp, [3.0]) == [19.0]

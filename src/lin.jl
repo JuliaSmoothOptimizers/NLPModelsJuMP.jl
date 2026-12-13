@@ -37,6 +37,12 @@ function MOI.Nonlinear.model(backend::LinAD)
   return ModelWithLin(MOI.Nonlinear.model(backend.inner), LinearConstraints())
 end
 
+function MOI.empty!(model::ModelWithLin)
+  MOI.empty!(model.inner)
+  model.lincon = LinearConstraints()
+  return
+end
+
 function MOI.is_empty(model::ModelWithLin)
   return isempty(model.lincon.bounds.lower) &&
          isempty(model.lincon.vector_rows) &&
