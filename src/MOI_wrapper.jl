@@ -236,6 +236,8 @@ end
 function _dual_status(nlp, stats, has_bound_multipliers)
   if !stats.multipliers_reliable && !has_bound_multipliers
     return MOI.NO_SOLUTION
+    # get_ncon(nlp) and has_bounds(nlp) don't work for CCOpt so we
+    # call it on `.meta` directly, maybe it's cleaner to fix it in CCOpt
   elseif (!stats.multipliers_reliable && NLPModels.get_ncon(nlp.meta) > 0) ||
          (!has_bound_multipliers && NLPModels.has_bounds(nlp.meta))
     return MOI.UNKNOWN_RESULT_STATUS
