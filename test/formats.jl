@@ -5,6 +5,7 @@ using JuMP
 import MathOptInterface as MOI
 import NLPModels
 import NLPModelsJuMP
+import SolverCore
 
 include("ipopt.jl")
 
@@ -78,6 +79,42 @@ function test_format_constraints()
   @test MOI.supports_constraint(opt, MOI.VariableIndex, MOI.GreaterThan{Float64})
   MOI.set(opt, MOI.RawOptimizerAttribute("solver"), ipopt)
   @test !MOI.supports_constraint(opt, F, S)
+  return
+end
+
+# Like RegularizedNLPModel, this format wraps an NLP without a meta field of its own.
+struct WrappedFormat <: NLPModelsJuMP.AbstractFormat end
+
+function NLPModelsJuMP.nlp_model(::WrappedFormat, src, dest, backend)
+  model, index_map = NLPModelsJuMP.nlp_model(NLPModelsJuMP.NLPFormat(), src, dest, backend)
+  return (; model), index_map
+end
+
+wrapped_solver(nlp; kwargs...) = SolverCore.GenericExecutionStats(nlp.model)
+NLPModelsJuMP.model_format(::typeof(wrapped_solver)) = WrappedFormat()
+
+function test_wrapped_model()
+  model = Model(NLPModelsJuMP.Optimizer)
+  set_attribute(model, "solver", wrapped_solver)
+  @variable(model, x)
+  @objective(model, Min, x^2)
+  optimize!(model)
+  @test dual_status(model) == MOI.NO_SOLUTION
+  return
+end
+
+function test_partial_multipliers_with_wrapped_metadata()
+  # Like MPCCModel, the wrapper exposes NLPModels metadata without subtyping AbstractNLPModel.
+  model = (; meta = NLPModels.NLPModelMeta(1))
+  stats = (;
+    status = :first_order,
+    solution_reliable = true,
+    multipliers_reliable = true,
+    bounds_multipliers_reliable = false,
+  )
+  bounds = NLPModelsJuMP._bound_multipliers(model, stats)
+  @test isnothing(bounds)
+  @test NLPModelsJuMP._dual_status(model, stats, !isnothing(bounds)) == MOI.FEASIBLE_POINT
   return
 end
 

@@ -147,7 +147,7 @@ function MOI.optimize!(dest::Optimizer, src::MOI.ModelLike)
   options[:verbose] = dest.silent ? 0 : 1
   stats = dest.stats = solver(nlp; options...)
   dest.bound_multipliers = _bound_multipliers(nlp, stats)
-  dest.dual_status = _dual_status(nlp.meta, stats, !isnothing(dest.bound_multipliers))
+  dest.dual_status = _dual_status(nlp, stats, !isnothing(dest.bound_multipliers))
   return index_map, false
 end
 
@@ -219,7 +219,9 @@ function _bound_multipliers(nlp, stats)
     return (stats.multipliers_L, stats.multipliers_U)
   elseif !stats.solution_reliable || !(stats.status in (:first_order, :acceptable))
     return nothing
-  elseif !NLPModels.has_bounds(nlp) || !NLPModels.get_grad_available(nlp)
+  elseif !(nlp isa AbstractNLPModel) ||
+         !NLPModels.has_bounds(nlp) ||
+         !NLPModels.get_grad_available(nlp)
     return nothing
   end
   if NLPModels.get_ncon(nlp) > 0
@@ -231,11 +233,13 @@ function _bound_multipliers(nlp, stats)
   return nlp
 end
 
-function _dual_status(meta, stats, has_bound_multipliers)
+function _dual_status(nlp, stats, has_bound_multipliers)
   if !stats.multipliers_reliable && !has_bound_multipliers
     return MOI.NO_SOLUTION
-  elseif (NLPModels.get_ncon(meta) > 0 && !stats.multipliers_reliable) ||
-         (NLPModels.has_bounds(meta) && !has_bound_multipliers)
+    # get_ncon(nlp) and has_bounds(nlp) don't work for CCOpt so we
+    # call it on `.meta` directly, maybe it's cleaner to fix it in CCOpt
+  elseif (!stats.multipliers_reliable && NLPModels.get_ncon(nlp.meta) > 0) ||
+         (!has_bound_multipliers && NLPModels.has_bounds(nlp.meta))
     return MOI.UNKNOWN_RESULT_STATUS
   elseif stats.status == :first_order
     return MOI.FEASIBLE_POINT
