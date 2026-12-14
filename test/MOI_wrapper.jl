@@ -3,6 +3,7 @@ module TestMOI
 using Test
 import JuMP
 import MathOptInterface as MOI
+import NLPModels
 import NLPModelsJuMP
 import SolverCore
 
@@ -133,22 +134,83 @@ function test_oracle_duals()
   end
 end
 
+function test_lazy_bound_multipliers()
+  src = JuMP.Model()
+  x = JuMP.@variable(src, 0 <= x <= 2)
+  y = JuMP.@variable(src, y <= 3)
+  c = JuMP.@constraint(src, exp(x) + y == 4)
+  JuMP.@objective(src, Max, -exp(x) + 6y)
+  opt = NLPModelsJuMP.Optimizer()
+  solved = Ref{NLPModels.AbstractNLPModel}()
+  function solve(nlp; kwargs...)
+    solved[] = nlp
+    stats = SolverCore.GenericExecutionStats(nlp)
+    SolverCore.set_solution!(stats, [0.0, 3.0])
+    if NLPModels.get_ncon(nlp) > 0
+      SolverCore.set_status!(stats, :first_order)
+      SolverCore.set_constraint_multipliers!(stats, [2.0])
+    else
+      SolverCore.set_status!(stats, :acceptable)
+    end
+    return stats
+  end
+  counts() = (
+    NLPModels.neval_grad(solved[]),
+    NLPModels.neval_jtprod(solved[]),
+    NLPModels.neval_jac(solved[]),
+  )
+  MOI.set(opt, MOI.RawOptimizerAttribute("solver"), solve)
+  for (backend, expected) in
+      ((MOI.Nonlinear.SparseReverseMode(), (1, 1, 0)), (MOI.Nonlinear.SymbolicMode(), (1, 0, 1)))
+    MOI.set(opt, MOI.AutomaticDifferentiationBackend(), backend)
+    indices, _ = MOI.optimize!(opt, JuMP.backend(src))
+    dual(ref) = MOI.get(opt, MOI.ConstraintDual(), indices[JuMP.index(ref)])
+    @test MOI.get(opt, MOI.DualStatus()) == MOI.FEASIBLE_POINT
+    @test dual(c) == -2
+    @test counts() == (0, 0, 0)
+    @test dual(JuMP.LowerBoundRef(x)) == 3
+    @test counts() == expected
+    @test dual(JuMP.UpperBoundRef(x)) == 0
+    @test dual(JuMP.UpperBoundRef(y)) == -4
+    @test dual(JuMP.LowerBoundRef(x)) == 3
+    @test counts() == expected
+  end
+  JuMP.delete(src, c)
+  JuMP.@objective(src, Min, 5x - y)
+  indices, _ = MOI.optimize!(opt, JuMP.backend(src))
+  @test MOI.get(opt, MOI.DualStatus()) == MOI.NEARLY_FEASIBLE_POINT
+  @test counts() == (0, 0, 0)
+  @test MOI.get(opt, MOI.ConstraintDual(), indices[JuMP.index(JuMP.LowerBoundRef(x))]) == 5
+  @test MOI.get(opt, MOI.ConstraintDual(), indices[JuMP.index(JuMP.UpperBoundRef(y))]) == -1
+  @test counts() == (1, 0, 0)
+
+  free = JuMP.Model()
+  JuMP.@variable(free, [1:2])
+  MOI.optimize!(opt, JuMP.backend(free))
+  @test MOI.get(opt, MOI.DualStatus()) == MOI.NO_SOLUTION
+  @test counts() == (0, 0, 0)
+end
+
 function test_missing_multipliers()
   src = JuMP.Model()
   x = JuMP.@variable(src, lower_bound = 0)
   c = JuMP.@constraint(src, 2x <= 3)
   opt = NLPModelsJuMP.Optimizer()
   @test MOI.get(opt, MOI.DualStatus()) == MOI.NO_SOLUTION
-  for (has_rows, has_bounds, status, expected) in (
-    (false, false, :first_order, MOI.NO_SOLUTION),
-    (true, false, :first_order, MOI.UNKNOWN_RESULT_STATUS),
-    (false, true, :first_order, MOI.UNKNOWN_RESULT_STATUS),
-    (true, true, :acceptable, MOI.NEARLY_FEASIBLE_POINT),
-    (true, true, :max_iter, MOI.UNKNOWN_RESULT_STATUS),
+  for (has_rows, has_bounds, has_point, status, expected) in (
+    (false, false, true, :first_order, MOI.NO_SOLUTION),
+    (true, false, false, :first_order, MOI.UNKNOWN_RESULT_STATUS),
+    (false, true, false, :first_order, MOI.UNKNOWN_RESULT_STATUS),
+    (true, true, true, :acceptable, MOI.NEARLY_FEASIBLE_POINT),
+    (true, false, true, :max_iter, MOI.UNKNOWN_RESULT_STATUS),
+    (true, true, true, :max_iter, MOI.UNKNOWN_RESULT_STATUS),
   )
     function solve(nlp; kwargs...)
       stats = SolverCore.GenericExecutionStats(nlp)
       SolverCore.set_status!(stats, status)
+      if has_point
+        SolverCore.set_solution!(stats, [0.0])
+      end
       if has_rows
         SolverCore.set_constraint_multipliers!(stats, [1.0])
       end

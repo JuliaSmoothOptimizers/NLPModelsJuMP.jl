@@ -7,8 +7,10 @@ Set the `"solver"` attribute to a function `solver(nlp; kwargs...)` that solves
 `nlp`, a model of the format [`model_format`](@ref)`(solver)`, and returns a
 `SolverCore.GenericExecutionStats`, for instance `Percival.percival`.
 The other `MOI.RawOptimizerAttribute`s are passed to it as keyword arguments.
-To expose dual solutions, the solver must report constraint multipliers in the
-NLPModels convention `f + yᵀc` and mark the corresponding multipliers as reliable.
+Solvers report row multipliers in the NLPModels convention `f + yᵀc` and mark them
+as reliable. If bound multipliers are missing at a first-order or acceptable solution,
+the first bound-dual query computes and caches them using the primal point, first
+derivatives, and row multipliers (if any).
 
 Set `MOI.AutomaticDifferentiationBackend()` to select the backend that the next
 `MOI.optimize!` will use for the objective and nonlinear constraints. Setting the
@@ -21,6 +23,8 @@ mutable struct Optimizer <: MOI.AbstractOptimizer
   ad_backend::LinAD
   model::ModelWithLin
   dual_status::MOI.ResultStatusCode
+  # The first bound-dual query replaces the pending NLP with its lower and upper multipliers.
+  bound_multipliers::Union{Nothing, AbstractNLPModel, Tuple{AbstractVector, AbstractVector}}
   function Optimizer()
     backend = LinAD(MOI.Nonlinear.SparseReverseMode())
     return new(
@@ -30,6 +34,7 @@ mutable struct Optimizer <: MOI.AbstractOptimizer
       backend,
       MOI.Nonlinear.model(backend),
       MOI.NO_SOLUTION,
+      nothing,
     )
   end
 end
@@ -66,6 +71,7 @@ MOI.is_empty(optimizer::Optimizer) = isnothing(optimizer.stats)
 function MOI.empty!(optimizer::Optimizer)
   MOI.empty!(optimizer.model)
   optimizer.stats = nothing
+  optimizer.bound_multipliers = nothing
   optimizer.dual_status = MOI.NO_SOLUTION
   return
 end
@@ -139,8 +145,9 @@ function MOI.optimize!(dest::Optimizer, src::MOI.ModelLike)
   options =
     Dict{Symbol, Any}(Symbol(key) => value for (key, value) in dest.options if key != "solver")
   options[:verbose] = dest.silent ? 0 : 1
-  dest.stats = solver(nlp; options...)
-  dest.dual_status = _dual_status(nlp.meta, dest.stats)
+  stats = dest.stats = solver(nlp; options...)
+  dest.bound_multipliers = _bound_multipliers(nlp, stats)
+  dest.dual_status = _dual_status(nlp.meta, stats, !isnothing(dest.bound_multipliers))
   return index_map, false
 end
 
@@ -207,11 +214,28 @@ function MOI.get(optimizer::Optimizer, attr::MOI.PrimalStatus)
   return MOI.UNKNOWN_RESULT_STATUS
 end
 
-function _dual_status(meta, stats)
-  if !stats.multipliers_reliable && !stats.bounds_multipliers_reliable
+function _bound_multipliers(nlp, stats)
+  if stats.bounds_multipliers_reliable
+    return (stats.multipliers_L, stats.multipliers_U)
+  elseif !stats.solution_reliable || !(stats.status in (:first_order, :acceptable))
+    return nothing
+  elseif !NLPModels.has_bounds(nlp) || !NLPModels.get_grad_available(nlp)
+    return nothing
+  end
+  if NLPModels.get_ncon(nlp) > 0
+    has_jacobian = NLPModels.get_jtprod_available(nlp) || NLPModels.get_jac_available(nlp)
+    if !stats.multipliers_reliable || !has_jacobian
+      return nothing
+    end
+  end
+  return nlp
+end
+
+function _dual_status(meta, stats, has_bound_multipliers)
+  if !stats.multipliers_reliable && !has_bound_multipliers
     return MOI.NO_SOLUTION
   elseif (NLPModels.get_ncon(meta) > 0 && !stats.multipliers_reliable) ||
-         (NLPModels.has_bounds(meta) && !stats.bounds_multipliers_reliable)
+         (NLPModels.has_bounds(meta) && !has_bound_multipliers)
     return MOI.UNKNOWN_RESULT_STATUS
   elseif stats.status == :first_order
     return MOI.FEASIBLE_POINT
@@ -245,21 +269,40 @@ function MOI.get(opt::Optimizer, attr::MOI.ConstraintDual, ci::MOI.ConstraintInd
   return _row_dual(opt, attr, ci)
 end
 
+function _recover_bound_multipliers(nlp, stats)
+  x = stats.solution
+  g = NLPModels.grad(nlp, x)
+  if NLPModels.get_ncon(nlp) > 0
+    if NLPModels.get_jtprod_available(nlp)
+      g .+= NLPModels.jtprod(nlp, x, stats.multipliers)
+    else
+      g .+= NLPModels.jac(nlp, x)' * stats.multipliers
+    end
+  end
+  # Project the Lagrangian gradient step x - g onto the variable bounds.
+  l, u = NLPModels.get_lvar(nlp), NLPModels.get_uvar(nlp)
+  return max.(g .- (x .- l), 0), max.((x .- u) .- g, 0)
+end
+
 function MOI.get(
   opt::Optimizer,
   attr::MOI.ConstraintDual,
   ci::MOI.ConstraintIndex{VI, S},
 ) where {S <: ALS}
   MOI.check_result_index_bounds(opt, attr)
-  if !opt.stats.bounds_multipliers_reliable
-    throw(MOI.GetAttributeNotAllowed(attr, "The solver did not return variable bound multipliers."))
+  bounds = opt.bound_multipliers
+  if isnothing(bounds)
+    throw(MOI.GetAttributeNotAllowed(attr, "Variable bound multipliers are unavailable."))
+  elseif bounds isa AbstractNLPModel
+    bounds = opt.bound_multipliers = _recover_bound_multipliers(bounds, opt.stats)
   end
+  lower, upper = bounds
   if S == MOI.GreaterThan{Float64}
-    return opt.stats.multipliers_L[ci.value]
+    return lower[ci.value]
   elseif S == MOI.LessThan{Float64}
-    return -opt.stats.multipliers_U[ci.value]
+    return -upper[ci.value]
   end
-  return opt.stats.multipliers_L[ci.value] - opt.stats.multipliers_U[ci.value]
+  return lower[ci.value] - upper[ci.value]
 end
 
 const _OracleConstraint =
