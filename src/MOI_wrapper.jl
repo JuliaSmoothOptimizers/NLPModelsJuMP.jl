@@ -219,7 +219,9 @@ function _bound_multipliers(nlp, stats)
     return (stats.multipliers_L, stats.multipliers_U)
   elseif !stats.solution_reliable || !(stats.status in (:first_order, :acceptable))
     return nothing
-  elseif !NLPModels.has_bounds(nlp) || !NLPModels.get_grad_available(nlp)
+  elseif !(nlp isa AbstractNLPModel) ||
+         !NLPModels.has_bounds(nlp) ||
+         !NLPModels.get_grad_available(nlp)
     return nothing
   end
   if NLPModels.get_ncon(nlp) > 0
@@ -234,8 +236,8 @@ end
 function _dual_status(nlp, stats, has_bound_multipliers)
   if !stats.multipliers_reliable && !has_bound_multipliers
     return MOI.NO_SOLUTION
-  elseif (!stats.multipliers_reliable && NLPModels.get_ncon(nlp) > 0) ||
-         (!has_bound_multipliers && NLPModels.has_bounds(nlp))
+  elseif (!stats.multipliers_reliable && NLPModels.get_ncon(nlp.meta) > 0) ||
+         (!has_bound_multipliers && NLPModels.has_bounds(nlp.meta))
     return MOI.UNKNOWN_RESULT_STATUS
   elseif stats.status == :first_order
     return MOI.FEASIBLE_POINT
