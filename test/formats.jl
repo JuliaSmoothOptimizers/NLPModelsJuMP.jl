@@ -57,6 +57,25 @@ function test_add_rows_after_copy()
   return
 end
 
+function bound_solver end
+NLPModelsJuMP.model_format(::typeof(bound_solver)) = NLPModelsJuMP.NLSFormat()
+NLPModelsJuMP.supports_constraint(::typeof(bound_solver), F, S) = F == MOI.VariableIndex
+
+function test_solver_constraints()
+  opt = NLPModelsJuMP.Optimizer()
+  solver = MOI.RawOptimizerAttribute("solver")
+  S = MOI.GreaterThan{Float64}
+  MOI.set(opt, solver, bound_solver)
+  @test MOI.supports_constraint(opt, MOI.VariableIndex, S)
+  @test !MOI.supports_constraint(opt, MOI.VariableIndex, MOI.Integer)
+  @test !MOI.supports_constraint(opt, MOI.ScalarAffineFunction{Float64}, S)
+  @test !MOI.supports_constraint(opt, MOI.ScalarNonlinearFunction, S)
+  MOI.set(opt, solver, ipopt)
+  @test MOI.supports_constraint(opt, MOI.ScalarAffineFunction{Float64}, S)
+  @test MOI.supports_constraint(opt, MOI.ScalarNonlinearFunction, S)
+  return
+end
+
 struct ComplementarityFormat <: NLPModelsJuMP.AbstractFormat end
 
 function complementarity_solver end

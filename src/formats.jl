@@ -22,6 +22,22 @@ NLPModelsJuMP.model_format(::typeof(my_solver)) = NLPModelsJuMP.NLSFormat()
 model_format(::Any) = NLPFormat()
 
 """
+    supports_constraint(solver, F, S)
+
+Return whether `solver` accepts constraints of function type `F` in set type
+`S`. By default, the solver accepts every constraint supported by its format.
+Solvers sharing a format can impose different restrictions. For example, a
+solver that handles only variable bounds can define
+
+```julia
+NLPModelsJuMP.supports_constraint(::typeof(my_solver), F, S) = F == MOI.VariableIndex
+```
+
+The optimizer also checks `supports_constraint(format, model, F, S)`.
+"""
+supports_constraint(solver, F, S) = true
+
+"""
     supports_constraint(format::AbstractFormat, model, F, S)
 
 Return whether the format can copy a constraint of function type `F` in set type
