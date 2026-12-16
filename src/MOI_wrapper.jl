@@ -140,6 +140,12 @@ function MOI.optimize!(dest::Optimizer, src::MOI.ModelLike)
     )
   end
   MOI.empty!(dest)
+  # The solver or AD backend may have changed since the constraints were added.
+  for (F, S) in MOI.get(src, MOI.ListOfConstraintTypesPresent())
+    if !MOI.supports_constraint(dest, F, S)
+      throw(MOI.UnsupportedConstraint{F, S}())
+    end
+  end
   solver = dest.options["solver"]
   nlp, index_map = nlp_model(model_format(solver), src, dest.model, dest.ad_backend)
   options =

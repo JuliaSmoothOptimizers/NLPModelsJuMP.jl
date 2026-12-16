@@ -187,6 +187,17 @@ function test_not_sum_of_squares()
   return
 end
 
+function test_change_solver_after_adding_constraint()
+  # Without bridges, JuMP passes the cached model directly to MOI.optimize!.
+  model = Model(NLPModelsJuMP.Optimizer; add_bridges = false)
+  set_attribute(model, "solver", complementarity_solver)
+  @variable(model, x[1:2])
+  @constraint(model, x in MOI.Complements(2))
+  set_attribute(model, "solver", ipopt)
+  @test_throws MOI.UnsupportedConstraint{MOI.VectorOfVariables, MOI.Complements} optimize!(model)
+  return
+end
+
 end  # module
 
 TestFormats.runtests()
