@@ -177,6 +177,7 @@ const TERMINATION_STATUS = Dict(
   :max_eval => MOI.OTHER_LIMIT,
   :max_iter => MOI.ITERATION_LIMIT,
   :max_time => MOI.TIME_LIMIT,
+  :norm_limit => MOI.NORM_LIMIT,
   :neg_pred => MOI.NUMERICAL_ERROR,
   :not_desc => MOI.NUMERICAL_ERROR,
   :small_residual => MOI.NUMERICAL_ERROR,
