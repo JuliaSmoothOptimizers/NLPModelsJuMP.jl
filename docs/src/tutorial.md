@@ -23,7 +23,7 @@ Let's define the famous Rosenbrock function
 ```math
 f(x) = (x_1 - 1)^2 + 100(x_2 - x_1^2)^2,
 ```
-with starting point ``x^0 = (-1.2,1.0)``.
+with starting point ``x_0 = (-1.2, 1.0)``.
 
 ```@example jumpnlp
 using NLPModels, NLPModelsJuMP, JuMP
